@@ -222,11 +222,14 @@ def test_stage_a_with_missing_widths(tmp_path):
 def test_a_probable_culvert_under_a_high_embankment_is_crossed(tmp_path):
     """Like SH12's main culvert (23 Nov): a 10 m embankment, 40 m wide, with the culvert's candidate (p 0.65) at the
     stream, and 100 m along the road a 4 m stretch with another candidate (p 0.75). The stream crosses through its own
-    culvert, cut to the bed, not at the other candidate. (On this scene the old, proportional carve did too, the
-    breaching cutting the valley's path: SH12's miss has another cause, still to find.)"""
+    culvert, its cut rebuilt across the road (stage C writes candidates as points) and cut to the bed, not at the other
+    candidate. (The scene cannot show SH12's miss, the breaching here cutting the valley's path anyway; stage A on a
+    clip of SH12's real data did: the network crossed 132 m away, at the river bridge, and through the culvert, 0.9 m
+    from it, once the cuts were rebuilt, 24 Nov.)"""
     roads = gpd.GeoDataFrame(geometry=[L([(700, 0), (700, 1000)]), L([(1500, 0), (1500, 1000)])], crs=2193)
-    culvert = gpd.GeoDataFrame(dict(tier=["medium", "high"], p_structure=[0.65, 0.75]),
-                               geometry=[L([(1476, 500), (1524, 500)]), L([(1476, 600), (1524, 600)])], crs=2193)
+    from shapely.geometry import Point
+    culvert = gpd.GeoDataFrame(dict(tier=["medium", "high"], p_structure=[0.65, 0.75], gap_m=[40.0, 40.0]),
+                               geometry=[Point(1500, 500), Point(1500, 600)], crs=2193)   # points, as stage C writes
     t1 = [_reach(L([(300, 500), (694, 500)])), _reach(L([(706, 500), (1000, 500)]))]
     t2 = [_reach(L([(1000, 500), (1476, 500)])), _reach(L([(1524, 500), (1985, 500)]))]
     emb = ((700.0, 3.0), (1500.0, 10.0, 20.0))                    # 10 m high, 40 m wide at the base
@@ -269,3 +272,22 @@ def test_clip_point(tmp_path, monkeypatch):
     for f in ("dem.tif", "channel_prob.tif", "dem_routed.tif"):
         with rasterio.open(out / f) as s:
             assert s.width > 0 and abs(s.bounds.left - 1400) <= 5
+
+
+def test_cutlines_rebuilt_across_the_road():
+    """Point candidates (as stage C writes them) get a cut across the nearest road, gap_m / 2 + 10 m either side."""
+    from shapely.geometry import Point
+    road = gpd.GeoDataFrame(geometry=[L([(0, 0), (100, 100)])], crs=2193)          # a road at 45 degrees
+    cr = gpd.GeoDataFrame(dict(p_structure=[0.65, 0.3, 0.9, 0.9, np.nan], gap_m=[32.0, 32.0, np.nan, 20.0, 10.0],
+                               tier=["medium", "medium", "high", "high", "recorded"]),
+                          geometry=[Point(50, 50), Point(20, 20), Point(70, 72), Point(50, 300), Point(30, 30)],
+                          crs=2193)
+    cuts = RN.cutlines(cr, road, RN.DEFAULTS)
+    assert len(cuts) == 3                                    # the improbable one and the one far from a road left out
+    g, p = cuts[0]
+    assert p == pytest.approx(0.65) and g.length == pytest.approx(52.0)
+    (x0, y0), (x1, y1) = g.coords
+    assert abs((x1 - x0) * 1 + (y1 - y0) * 1) < 1e-6        # perpendicular to the road
+    assert cuts[1][0].length == pytest.approx(50.0) and cuts[2][1] == 1.0   # unknown gap: 15 m + 10; recorded: certain
+    line = gpd.GeoDataFrame(dict(p_structure=[0.8]), geometry=[L([(0, 10), (10, 0)])], crs=2193)
+    assert RN.cutlines(line, None, RN.DEFAULTS)[0][0].equals(line.geometry.iloc[0])

@@ -6,8 +6,9 @@ detected channels decide where it runs and how far up it goes:
 
 1. **A coarse, conditioned DEM** (``res_m``, 5 m), tile by tile from the 1 m DEMs: each tile's stage B reaches lower
    the 1 m surface by ``burn_max_m`` x their evidence (physics channels 1; the U-Net's by their mean probability;
-   joins 0.5), each probable crossing candidate (``p_structure`` at least ``carve_p``) cuts its cutline down to the
-   lower of the beds at its two ends (a culvert passes the flow at bed level whatever the embankment's height; the
+   joins 0.5), each probable crossing candidate (``p_structure`` at least ``carve_p``; recorded structures count as
+   certain) cuts its cutline (``cutlines``: rebuilt across the road for a point candidate) down to the lower of the beds
+   at its two ends (a culvert passes the flow at bed level whatever the embankment's height; the
    probability decides whether, not how deep: a depth in proportion to it left a ridge under SH12's high embankment,
    and the network crossed the road 107 m away, 23 Nov), and each 5 m cell takes the lowest
    1 m cell in it (channels survive the coarsening, banks and noise do not). OSM tidal flats and coastal water inside
@@ -64,7 +65,8 @@ DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_p=0.5, breach_max_m=200.0, gap_
                 mapped_kinds=("river", "stream", "canal", "drain", "ditch"), evidence_share=0.5, split_min_m=20.0,
                 presence_model=None, presence_threshold=None, xs_step_m=20.0, xs_half_m=15.0,
                 road_prior=0.05, join_max_m=60.0, min_piece_m=20.0, river_min_m2=5.0e7, tier_p=dict(high=0.8,
-                medium=0.5, low=0.2), crossing_search_m=25.0, overlap_m=500.0, max_outlets=1)
+                medium=0.5, low=0.2, recorded=1.0), crossing_search_m=25.0, cut_margin_m=10.0, cut_road_m=15.0,
+                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1)
 NODATA = -9999.0
 RANK = dict(drain=0, stream=1, river=2)
 
@@ -142,7 +144,47 @@ def grid_for(geom, res):
     return Affine(res, 0, x0, 0, -res, y1), (int(round((y1 - y0) / res)), int(round((x1 - x0) / res)))
 
 
-def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, P):
+def cutlines(crossings, roads, P):
+    """[(line, p)] for the probable candidates (``p_structure`` at least ``carve_p``): the candidate's own line when it
+    has one; otherwise rebuilt across the road, since stage C keeps candidates as points (their crest) with the gap's
+    length (``gap_m``): perpendicular to the nearest road within ``cut_road_m``, ``gap_m / 2 + cut_margin_m`` either
+    side (at most ``cut_half_max_m``; 15 m + the margin when the gap is unknown). A point with no road near is left (no
+    embankment to cut). On real runs no candidate had a line, so stage A had carved none (SH12's main culvert, 24
+    Nov)."""
+    from shapely import STRtree
+    from shapely.geometry import LineString
+    out = []
+    if crossings is None or not len(crossings):
+        return out
+    ps = _p_structure(crossings, P)
+    rt = STRtree(roads.geometry.to_numpy()) if roads is not None and len(roads) else None
+    gap = crossings["gap_m"].to_numpy(float) if "gap_m" in crossings else np.full(len(crossings), np.nan)
+    for i, g in enumerate(crossings.geometry):
+        if ps[i] < P["carve_p"] or g is None or g.is_empty:
+            continue
+        if g.geom_type == "LineString":
+            out.append((g, float(ps[i])))
+            continue
+        if g.geom_type != "Point" or rt is None:
+            continue
+        j = rt.nearest(g)
+        r = roads.geometry.iloc[j]
+        if r.distance(g) > P["cut_road_m"]:
+            continue
+        t = r.project(g)
+        a, b = r.interpolate(max(t - 3.0, 0.0)), r.interpolate(min(t + 3.0, r.length))
+        dx, dy = b.x - a.x, b.y - a.y
+        n = np.hypot(dx, dy)
+        if n == 0:
+            continue
+        nx, ny = -dy / n, dx / n
+        half = (gap[i] / 2 if np.isfinite(gap[i]) else 15.0) + P["cut_margin_m"]
+        half = float(min(half, P["cut_half_max_m"]))
+        out.append((LineString([(g.x - nx * half, g.y - ny * half), (g.x + nx * half, g.y + ny * half)]), float(ps[i])))
+    return out
+
+
+def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, P, roads=None):
     """The conditioned coarse DEM (NODATA where no tile): see the module docstring, step 1."""
     import rasterio
     from rasterio.features import rasterize
@@ -152,8 +194,8 @@ def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, 
     k = int(round(res))
     z5 = np.full(shape5, NODATA, np.float32)
     rt = STRtree(reaches.geometry.to_numpy()) if len(reaches) else None
-    ct = STRtree(crossings.geometry.to_numpy()) if crossings is not None and len(crossings) else None
-    pstr = _p_structure(crossings, P) if ct is not None else None
+    cuts = cutlines(crossings, roads, P)
+    ct = STRtree(np.asarray([c for c, _ in cuts], object)) if cuts else None
     for t in tiles:
         f = Path(bundles) / t / "dem.tif"
         if not f.exists():
@@ -180,9 +222,7 @@ def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, 
                 z[z == s.nodata] = np.nan
             if ct is not None:                       # probable candidates: their beds, from the tile's DEM (and buffer)
                 for i in ct.query(_box(x0, y0, x1, y1), predicate="intersects"):
-                    g = crossings.geometry.iloc[i]
-                    if pstr[i] < P["carve_p"] or g is None or g.is_empty or g.geom_type != "LineString":
-                        continue
+                    g = cuts[i][0]
                     ends = [g.coords[0][:2], g.coords[-1][:2]]
                     v = np.array([x[0] for x in s.sample(ends)], float)
                     if s.nodata is not None:
@@ -1094,7 +1134,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     ev_burn = np.r_[ev, np.full(len(Mp), P["burn_mapped_m"] / P["burn_max_m"])]
     # 2. the conditioned coarse DEM, the outlet, the routing
     T5, shape5 = grid_for(catchment, P["res_m"])
-    z5 = coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T5, shape5, P)
+    z5 = coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T5, shape5, P, roads=roads)
     cmask = rasterize([(catchment, 1)], out_shape=shape5, transform=T5, fill=0) > 0
     sea_mask = rasterize([(g, 1) for g in sea], out_shape=shape5, transform=T5, fill=0, all_touched=True) > 0 if sea \
         else np.zeros(shape5, bool)

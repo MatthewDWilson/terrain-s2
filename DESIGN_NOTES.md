@@ -2574,6 +2574,16 @@ candidate at p 0.75) passes with both carves, since the breaching cuts the valle
 still to find, and `scripts/clip_point.py` clips every layer and raster around a point for it. `compare_ml3c.py` counts a
 label found only when a real candidate is within the probes' 15 m (the added records had made asset and council 100 %).
 
+**SH12's main culvert: the cause** (24 Nov). The clip of every layer around it (`clip_point.py`) showed all 80 crossing
+candidates as points: stage C builds candidates at their crest (`products.merge_test_candidates` keeps the crest and
+the gap length, `gap_m`, not Test A's cutline), and stage A carved only candidates with a line, so on real data it had
+carved no culvert at all. Across the road at the culvert: an embankment 4.5-5 m high and about 30 m wide (crest 5.9 m,
+beds 0.9 and 1.3 m), kept whole in the routed 5 m DEM. `routed_network.cutlines` rebuilds a point candidate's cut
+perpendicular to the nearest road (within 15 m), `gap_m / 2 + 10 m` either side (at most 50 m; 15 + 10 m when the gap is
+unknown); candidates with a line keep it; recorded structures count as certain (`tier_p` recorded 1.0). Stage A on the
+SH12 clip as a catchment of its own (real DEM, candidates, stage B channels, roads, OSM): as run on 24 Nov the network
+crossed 132 m away, at the river bridge; with the cuts rebuilt, through the culvert, 0.9 m from it (p_structure 0.65).
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
