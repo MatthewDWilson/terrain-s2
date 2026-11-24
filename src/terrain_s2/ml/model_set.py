@@ -9,7 +9,9 @@ uses together, so a run asks for ``model_set="ml3c_v1"`` instead of five options
     channel_max_urban: 0.05
     crossing_model: models/scorer_waves12_ml3c   # the scorer (model.pkl or its folder)
 
-Model paths are relative to ``TERRAIN_DATA_DIR`` unless absolute. Any run option may be set (``run.OPTIONS``);
+Model paths are relative to ``TERRAIN_DATA_DIR`` unless absolute. A set may also hold ``stage_b`` and ``stage_a``
+sections (channel network v2's clean-up and catchment mode: ``cleanup`` and ``routed_network`` parameters, e.g. the
+channel presence model), which ``scripts/stage_b.py`` and ``scripts/stage_a.py`` take with ``--model-set``. Any run option may be set (``run.OPTIONS``);
 an option the caller gives explicitly wins over the set's. ``load`` checks what can be checked before a run:
 the files exist, the U-Net's bands are ones the run can make (``chips.BANDS`` or ``BANDS_V4``), and a scorer trained on channel-model runs
 (its features include ml_*) comes with a channel model. ``describe`` is the set's record for ``network.json``
@@ -25,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 SETS_DIR = ROOT / "ml" / "model_sets"
 MODEL_KEYS = ("channel_model", "crossing_model", "stream_model")
+STAGE_KEYS = ("stage_b", "stage_a")             # sections for the network v2 stages, read by stage_b.py / stage_a.py
 
 
 def _sha(path: Path, n: int = 16) -> str:
@@ -56,6 +59,7 @@ def load(name_or_path, data_dir=None, check: bool = True) -> dict:
     raw = yaml.safe_load(f.read_text()) or {}
     name = raw.pop("name", f.stem)
     raw.pop("description", None)
+    stages = {k: dict(raw.pop(k) or {}) for k in STAGE_KEYS if k in raw}     # stage B and A settings (not run options)
     bad = sorted(set(raw) - set(R.OPTIONS))
     if bad:
         raise ValueError(f"{f}: unknown run option(s) {bad}")
@@ -67,10 +71,20 @@ def load(name_or_path, data_dir=None, check: bool = True) -> dict:
         if opts.get(k):
             p = Path(str(opts[k])).expanduser()
             opts[k] = str(p if p.is_absolute() else Path(data_dir) / p)
-    s = dict(name=name, file=str(f), file_sha=_sha(f), options=opts)
+    for st in stages.values():                       # their model paths too
+        for k in ("presence_model",):
+            if st.get(k):
+                q = Path(str(st[k])).expanduser()
+                st[k] = str(q if q.is_absolute() else Path(data_dir) / q)
+    s = dict(name=name, file=str(f), file_sha=_sha(f), options=opts, **stages)
     if check:
         _check(s)
     return s
+
+
+def stage_params(name_or_path, stage, data_dir=None):
+    """A set's settings for stage ``"stage_b"`` or ``"stage_a"`` (``{}`` when it has none), paths resolved."""
+    return dict(load(name_or_path, data_dir, check=False).get(stage) or {})
 
 
 def _check(s):

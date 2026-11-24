@@ -61,6 +61,7 @@ def main():
     ap.add_argument("--runs", required=True)
     ap.add_argument("--bundles")
     ap.add_argument("--param", action="append", default=[], metavar="KEY=VALUE")
+    ap.add_argument("--model-set", help="take this stage's settings from a model set (e.g. network_v2); --param wins")
     ap.add_argument("--sweep", action="store_true")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
@@ -70,6 +71,10 @@ def main():
     data = default_data_dir()
     m = pd.concat([pd.read_csv(f) for f in a.manifest], ignore_index=True).drop_duplicates("tile_id")
     params = {k: _value(v) for k, v in (kv.split("=", 1) for kv in a.param)}
+    if a.model_set:
+        from terrain_s2.ml.model_set import stage_params
+        params = dict(stage_params(a.model_set, "stage_b"), **params)
+        params = {k: v for k, v in params.items() if v is not None}
     jobs = [(t, a.runs, a.bundles or str(data / "tiles"), params, a.sweep) for t in m.tile_id]
     with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
         res = list(ex.map(one, jobs))

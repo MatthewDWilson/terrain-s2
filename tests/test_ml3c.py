@@ -198,3 +198,32 @@ def test_added_records_are_not_candidates(tmp_path):
             return np.c_[1 - X[:, 0] / 10, X[:, 0] / 10]
     t = cm.score_table(run / "ml_features.parquet", tmp_path, dict(features=["a"], structure=_M()))
     assert t.x.tolist() == [0.0, 9.0]
+
+
+def test_found_counts_real_candidates_only(tmp_path):
+    """A label the probes called found only because of an added record is not found (3 Nov)."""
+    import importlib.util
+    from pathlib import Path
+
+    import geopandas as gpd
+    import numpy as np
+    import pandas as pd
+    from shapely.geometry import Point
+    spec = importlib.util.spec_from_file_location("cm2", Path(__file__).resolve().parents[1] / "scripts" / "compare_ml3c.py")
+    cm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cm)
+    run = tmp_path / "runs" / "T"
+    run.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(tier=["high", "recorded"]), geometry=[Point(0, 0), Point(500, 500)], crs=2193).to_file(
+        run / "network.gpkg", layer="crossings", driver="GPKG")
+    pd.DataFrame(dict(x=[0.0, 500.0], y=[0.0, 500.0], a=[1.0, 2.0])).to_parquet(run / "ml_features.parquet")
+    pd.DataFrame(dict(kind=["council", "council"], x=[3.0, 500.0], y=[0.0, 500.0],
+                      reason=["found", "found"])).to_parquet(run / "ml_probes.parquet")
+
+    class _M:
+        def predict_proba(self, X):
+            return np.c_[1 - X[:, 0] / 10, X[:, 0] / 10]
+    rows = cm.tile_rows("T", "c", {"B": tmp_path / "runs"}, tmp_path, {"B": dict(features=["a"], structure=_M())},
+                        100, 25.0)
+    r = [x for x in rows if x.get("kind") == "council"][0]
+    assert r["labels"] == 2 and r["found"] == 1 and r["candidates"] == 1

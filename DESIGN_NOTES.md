@@ -2551,6 +2551,29 @@ kinds on wave 3: implied 0.703 -> 0.747 and bridge 0.754 -> 0.764 (the ML-3c set
 now marks those rows; the labels (`label_run`), the dataset rows and `compare_ml3c.score_table` leave them out; the
 plan's dataset step relabels (`--relabel always`): rerun with `--from dataset_c3`.
 
+**Picked up again (23 Nov): fair scorer figures, the cut-off, the production set**. The 5 Nov reruns: wave 3 recall@100
+with the added records left out: physics runs and `scorer_waves12_r` 0.651, the new network and `scorer_waves12_c3`
+0.686 (implied 0.703 -> 0.750, bridge 0.754 -> 0.758, council 0.105 -> 0.165, asset 0.616 -> 0.621; every council up
+1.5-5 points), the same as the ML-3c set: no gain from the new stage C for crossings, and no loss. Stage A on 655 at the
+stricter presence threshold (0.258, `threshold_f1_recorded`): network 447 -> 193 km, streams 300 -> 75 km, detected pieces
+joined 578 -> 29, first-order channels 37 -> 1.6 km, flow paths 56 -> 70 km. Matt (23 Nov): SH12's classification looks
+reasonable (some spurious flow pathways remain, stricter unlikely to help); its other large highway culverts are found,
+but the main culvert under the high embankment in the lower catchment is missed (the trace: candidate 4 m away,
+p_structure 0.65; network 16 m; nearest network crossing 107 m, at a candidate of p 0.75). At 655 the two versions are
+hard to tell apart, the channels and drainage look reasonable, the culverts checked are right, and the site is near
+what can be had. Decisions: the lenient threshold (the model's own); the new review postponed; `network_v2` the
+production set (unet_v2 holdout, `c_proto` stage C with `scorer_waves12_c3`, stage B defaults, stage A v3 with the
+presence model): `ml/model_sets/network_v2.yml`, whose `stage_b` / `stage_a` sections `stage_b.py` and `stage_a.py` take
+with `--model-set`.
+
+Stage A carves a probable crossing candidate's cutline (p_structure at least `carve_p`, 0.5) down to the lower bed at its
+ends, instead of 5 m x p_structure: a culvert passes the flow at bed level whatever the embankment's height, and a
+proportional carve opens a less likely candidate under a low road more than a likely one under a high embankment. A
+test of the SH12 situation (a 10 m, 40 m wide embankment with the culvert at p 0.65, a 4 m stretch 100 m along with a
+candidate at p 0.75) passes with both carves, since the breaching cuts the valley's path: SH12's miss has another cause
+still to find, and `scripts/clip_point.py` clips every layer and raster around a point for it. `compare_ml3c.py` counts a
+label found only when a real candidate is within the probes' 15 m (the added records had made asset and council 100 %).
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

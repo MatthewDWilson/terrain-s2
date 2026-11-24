@@ -6,8 +6,10 @@ detected channels decide where it runs and how far up it goes:
 
 1. **A coarse, conditioned DEM** (``res_m``, 5 m), tile by tile from the 1 m DEMs: each tile's stage B reaches lower
    the 1 m surface by ``burn_max_m`` x their evidence (physics channels 1; the U-Net's by their mean probability;
-   joins 0.5), each crossing candidate's cutline lowers it by ``carve_max_m`` x the candidate's ``p_structure`` (a
-   culvert the scorer believes opens the embankment; one it doubts barely does), and each 5 m cell takes the lowest
+   joins 0.5), each probable crossing candidate (``p_structure`` at least ``carve_p``) cuts its cutline down to the
+   lower of the beds at its two ends (a culvert passes the flow at bed level whatever the embankment's height; the
+   probability decides whether, not how deep: a depth in proportion to it left a ridge under SH12's high embankment,
+   and the network crossed the road 107 m away, 23 Nov), and each 5 m cell takes the lowest
    1 m cell in it (channels survive the coarsening, banks and noise do not). OSM tidal flats and coastal water inside
    the catchment are sea. Depressions are then breached by least cost (an embankment no candidate opens is cut
    where it is thinnest, not filled into a lake).
@@ -53,7 +55,7 @@ from pathlib import Path
 
 import numpy as np
 
-DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_max_m=5.0, breach_max_m=200.0, gap_scale_m=10.0, coast_m=20.0,
+DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_p=0.5, breach_max_m=200.0, gap_scale_m=10.0, coast_m=20.0,
                 a_min_m2=5000.0, a50_m2=1.0e5,
                 prior_scale=0.5, evid_dist_m=6.0, keep_p=0.5, refine_corridor_m=10.0, rise_sigma_m=0.3,
                 node_snap_m=5.0, bed_weight=5.0, bed_scale_m=0.5, bed_window_m=11.0, outlet_snap_m=100.0,
@@ -168,12 +170,25 @@ def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, 
         if x1 <= x0 or y1 <= y0:
             continue
         h, w = int(round((y1 - y0))), int(round((x1 - x0)))
+        from shapely.geometry import box as _box
+        cut = []
         with rasterio.open(f) as s:
             z = s.read(1, window=from_bounds(x0, y0, x1, y1, s.transform), out_shape=(h, w), boundless=True,
                        fill_value=np.nan, masked=True).astype(np.float32)
             z = np.ma.filled(z, np.nan)
             if s.nodata is not None:
                 z[z == s.nodata] = np.nan
+            if ct is not None:                       # probable candidates: their beds, from the tile's DEM (and buffer)
+                for i in ct.query(_box(x0, y0, x1, y1), predicate="intersects"):
+                    g = crossings.geometry.iloc[i]
+                    if pstr[i] < P["carve_p"] or g is None or g.is_empty or g.geom_type != "LineString":
+                        continue
+                    ends = [g.coords[0][:2], g.coords[-1][:2]]
+                    v = np.array([x[0] for x in s.sample(ends)], float)
+                    if s.nodata is not None:
+                        v[v == s.nodata] = np.nan
+                    if np.isfinite(v).any():
+                        cut.append((g.buffer(1.0), float(np.nanmin(v)) - 0.05))
         from affine import Affine
         T1 = Affine(1.0, 0, x0, 0, -1.0, y1)
         from shapely.geometry import box
@@ -186,14 +201,11 @@ def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, 
             if shp:
                 burn = np.maximum(burn, rasterize(shp, out_shape=(h, w), transform=T1, fill=0, all_touched=True,
                                                   dtype="float32"))
-        if ct is not None:
-            idx = ct.query(win, predicate="intersects")
-            shp = sorted(((crossings.geometry.iloc[i].buffer(1.0), float(P["carve_max_m"] * pstr[i])) for i in idx),
-                         key=lambda s: s[1])
-            if shp:
-                burn = np.maximum(burn, rasterize(shp, out_shape=(h, w), transform=T1, fill=0, all_touched=True,
-                                                  dtype="float32"))
         zb = z - burn
+        if cut:                                      # down to the bed along each probable cutline (lowest wins)
+            floor = rasterize(sorted(cut, key=lambda c: -c[1]), out_shape=(h, w), transform=T1, fill=np.nan,
+                              all_touched=True, dtype="float32")
+            zb = np.where(np.isfinite(floor), np.fmin(zb, floor), zb)
         zb = zb.reshape(h // k, k, w // k, k)
         with np.errstate(all="ignore"):
             import warnings

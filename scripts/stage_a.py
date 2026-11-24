@@ -36,6 +36,7 @@ def main():
     ap.add_argument("--runs", required=True)
     ap.add_argument("--bundles")
     ap.add_argument("--param", action="append", default=[], metavar="KEY=VALUE")
+    ap.add_argument("--model-set", help="take this stage's settings from a model set (e.g. network_v2); --param wins")
     ap.add_argument("--trace", action="append", default=[], metavar="X,Y")
     ap.add_argument("--v1", action="store_true", help="the first version (catchment_mode)")
     a = ap.parse_args()
@@ -46,6 +47,10 @@ def main():
     if not (cd / "catchment.gpkg").exists():
         cd = data / "catchments" / a.catchment
     params = {k: _value(v) for k, v in (kv.split("=", 1) for kv in a.param)}
+    if a.model_set:
+        from terrain_s2.ml.model_set import stage_params
+        params = dict(stage_params(a.model_set, "stage_a"), **params)
+        params = {k: v for k, v in params.items() if v is not None}
     if a.v1:
         s = A.run_catchment(cd, a.runs, a.bundles or data / "tiles", params=params)
         keys = ("km_in", "km_out", "km_in_catchment", "reached_share_of_length", "isolated_kept", "isolated_kept_km",

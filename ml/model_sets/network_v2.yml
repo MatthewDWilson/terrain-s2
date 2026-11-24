@@ -1,0 +1,20 @@
+name: network_v2
+description: >
+  Channel network v2 as reviewed on SH12 and catchment 655 (Matt, 23 Nov 2026), the production set: stage C with
+  unet_v2 (its model on every tile outside the Waimakariri holdout), the ML-3c filter, OSM guidance, rivers from the
+  physics mask, the stored outputs for stages B and A, and the scorer trained on this network's candidates
+  (scorer_waves12_c3: wave 3 recall@100 0.686, as the ML-3c set); stage B with its defaults; stage A version 3 with
+  the channel presence model at its own (lenient) threshold. Model paths are relative to TERRAIN_DATA_DIR.
+channel_model: models/unet_v2/holdout
+channel_min_cells: 30
+channel_min_sharpness: 0.15
+channel_max_urban: 0.05
+crossing_model: models/scorer_waves12_c3
+osm_guidance: true
+c_outputs: true
+river_mask: physics
+stage_b: {}
+stage_a:
+  presence_model: models/channel_presence/model.pkl
+  presence_threshold: null      # the model's own: the stricter 0.258 halved catchment 655's network and lost its
+                                # first-order channels (5 Nov); the lenient one looked reasonable on both sites

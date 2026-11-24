@@ -157,3 +157,15 @@ def test_rivers_from_the_physics_mask(tmp_path, monkeypatch):
     nm = len(merged.layers.get("rivers", [])) if merged.layers.get("rivers") is not None else 0
     np_ = len(phys.layers.get("rivers", [])) if phys.layers.get("rivers") is not None else 0
     assert nm > np_
+
+
+def test_network_v2_set_and_its_stage_sections(tmp_path):
+    """network_v2 names the whole chain: run options for stage C, and stage B and A settings for their scripts."""
+    s = MS.load("network_v2", tmp_path, check=False)
+    assert s["options"]["crossing_model"] == str(tmp_path / "models" / "scorer_waves12_c3")
+    assert s["options"]["river_mask"] == "physics" and s["options"]["osm_guidance"] is True
+    a = MS.stage_params("network_v2", "stage_a", tmp_path)
+    assert a["presence_model"] == str(tmp_path / "models" / "channel_presence" / "model.pkl") and a["presence_threshold"] is None
+    assert MS.stage_params("network_v2", "stage_b", tmp_path) == {} and MS.stage_params("ml3c_v1", "stage_a", tmp_path) == {}
+    with pytest.raises(ValueError, match="unknown run option"):
+        MS.load(_set(tmp_path, "stage_c: {}\n"), tmp_path)

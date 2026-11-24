@@ -59,7 +59,11 @@ def score_table(features_path, bundle, model, channel_probs=None):
     return pd.DataFrame({"x": tab.x.to_numpy(), "y": tab.y.to_numpy(), "p": model["structure"].predict_proba(X)[:, 1]})
 
 
+FOUND_M = 15.0                                   # the probes' found radius (ml.probes.probe_run)
+
+
 def tile_rows(tile, council, runs, bundles, models, top, radius, channel_probs=None):
+    import numpy as np
     import pandas as pd
     rows = []
     for name, root in runs.items():
@@ -70,10 +74,16 @@ def tile_rows(tile, council, runs, bundles, models, top, radius, channel_probs=N
             continue
         pr = pd.read_parquet(pf)
         sc = score_table(ff, Path(bundles) / tile, models[name], channel_probs)
+        from scipy.spatial import cKDTree
+        tree = cKDTree(sc[["x", "y"]].to_numpy()) if len(sc) else None
         for kind, g in (pr.groupby("kind") if len(pr) else []):
             hit, n = recall_at_k(sc[["x", "y"]].to_numpy(), sc.p.to_numpy(), g[["x", "y"]].to_numpy(), top, radius)
+            # found: the probe says so and a real candidate is within the probes' 15 m (the scorer's added records,
+            # which the probes counted, are not candidates: asset and council showed 100 % found, 3 Nov)
+            near = (tree.query(g[["x", "y"]].to_numpy())[0] <= FOUND_M) if tree is not None else np.zeros(len(g), bool)
             rows.append(dict(tile_id=tile, council=council, run=name, kind=kind, labels=len(g),
-                             found=int((g.reason == "found").sum()), no_channel=int((g.reason == "no_channel").sum()),
+                             found=int(((g.reason == "found").to_numpy() & near).sum()),
+                             no_channel=int((g.reason == "no_channel").sum()),
                              recall_hits=hit, candidates=len(sc), missing=False))
         if not len(pr):
             rows.append(dict(tile_id=tile, council=council, run=name, kind=None, labels=0, found=0, no_channel=0,

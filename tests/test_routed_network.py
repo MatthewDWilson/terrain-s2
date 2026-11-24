@@ -21,7 +21,8 @@ def _reach(g, cls="stream", src="physics"):
                 osm_waterway=None, p_stream=0.8)
 
 
-def _tile(root, name, x0, reaches, crossings=None, roads=None, coast=None, prob_boxes=(), waterways=None):
+def _tile(root, name, x0, reaches, crossings=None, roads=None, coast=None, prob_boxes=(), waterways=None,
+          embankments=((700.0, 3.0), (1500.0, 3.0)), dip=None):
     import rasterio
     run, b = root / "runs" / name, root / "tiles" / name
     run.mkdir(parents=True)
@@ -33,8 +34,14 @@ def _tile(root, name, x0, reaches, crossings=None, roads=None, coast=None, prob_
     ys = 1000 + B - np.arange(n) - 0.5
     X, Y = np.meshgrid(xs, ys)
     z = 20.0 - X / 100.0 + 0.02 * np.abs(Y - 500.0)               # a valley along y = 500, falling east
-    for xr in (700.0, 1500.0):                                    # two road embankments across it, 3 m high
-        z = np.where(np.abs(X - xr) <= 5.0, z + 3.0, z)
+    for e in embankments:                                         # road embankments across it (3 m high by default)
+        xr, hgt = e[0], e[1]
+        bank = np.abs(X - xr) <= (e[2] if len(e) > 2 else 5.0)
+        if dip is not None and dip[0] == xr:                      # (x, y, half-length, height): a lower stretch
+            low = bank & (np.abs(Y - dip[1]) <= dip[2])
+            z = np.where(low, z + dip[3], np.where(bank, z + hgt, z))
+        else:
+            z = np.where(bank, z + hgt, z)
     dataio.write_stack(b / "dem.tif", {"z": z.astype(np.float32)}, T, "EPSG:2193")
     p = np.zeros((n, n), np.uint8)
     for (bx0, by0, bx1, by1) in prob_boxes:
@@ -210,3 +217,55 @@ def test_stage_a_with_missing_widths(tmp_path):
     N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
     assert (N.width_source == "cross-sections").all() and s["network_km"] > 1.0
     assert N.depth_m.dropna().between(0, 5).all()
+
+
+def test_a_probable_culvert_under_a_high_embankment_is_crossed(tmp_path):
+    """Like SH12's main culvert (23 Nov): a 10 m embankment, 40 m wide, with the culvert's candidate (p 0.65) at the
+    stream, and 100 m along the road a 4 m stretch with another candidate (p 0.75). The stream crosses through its own
+    culvert, cut to the bed, not at the other candidate. (On this scene the old, proportional carve did too, the
+    breaching cutting the valley's path: SH12's miss has another cause, still to find.)"""
+    roads = gpd.GeoDataFrame(geometry=[L([(700, 0), (700, 1000)]), L([(1500, 0), (1500, 1000)])], crs=2193)
+    culvert = gpd.GeoDataFrame(dict(tier=["medium", "high"], p_structure=[0.65, 0.75]),
+                               geometry=[L([(1476, 500), (1524, 500)]), L([(1476, 600), (1524, 600)])], crs=2193)
+    t1 = [_reach(L([(300, 500), (694, 500)])), _reach(L([(706, 500), (1000, 500)]))]
+    t2 = [_reach(L([(1000, 500), (1476, 500)])), _reach(L([(1524, 500), (1985, 500)]))]
+    emb = ((700.0, 3.0), (1500.0, 10.0, 20.0))                    # 10 m high, 40 m wide at the base
+    _tile(tmp_path, "T1", 0, t1, roads=roads, embankments=emb, dip=(1500.0, 600.0, 15.0, 4.0))
+    _tile(tmp_path, "T2", 1000, t2, crossings=culvert, roads=roads, coast=L([(1990, 0), (1990, 1000)]),
+          embankments=emb, dip=(1500.0, 600.0, 15.0, 4.0))
+    cd = _catchment(tmp_path)
+    RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", log=lambda m: None)
+    X = gpd.read_file(cd / "network_a.gpkg", layer="crossings")
+    at_road = X[(X.geometry.x - 1500).abs() < 10]
+    assert len(at_road) and (at_road.geometry.y - 500).abs().min() < 10          # through the culvert
+    assert not ((at_road.geometry.y - 600).abs() < 20).any()                      # not at the other candidate
+    assert at_road.p_structure.max() == pytest.approx(0.65)
+
+
+def test_clip_point(tmp_path, monkeypatch):
+    """scripts/clip_point.py: every layer and raster around a point, for diagnosing one place."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    import pyogrio
+    roads = gpd.GeoDataFrame(geometry=[L([(1500, 0), (1500, 1000)])], crs=2193)
+    culvert = gpd.GeoDataFrame(dict(tier=["high"], p_structure=[0.9]), geometry=[L([(1494, 500), (1506, 500)])], crs=2193)
+    _tile(tmp_path, "T1", 0, [_reach(L([(300, 500), (1000, 500)]))], roads=roads)
+    _tile(tmp_path, "T2", 1000, [_reach(L([(1000, 500), (1985, 500)]))], crossings=culvert, roads=roads,
+          coast=L([(1990, 0), (1990, 1000)]))
+    cd = _catchment(tmp_path)
+    RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", log=lambda m: None)
+    spec = importlib.util.spec_from_file_location("cp", Path(__file__).resolve().parents[1] / "scripts" / "clip_point.py")
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    monkeypatch.setattr(sys, "argv", ["clip_point.py", "--catchment", str(cd), "--runs", str(tmp_path / "runs"),
+                                      "--bundles", str(tmp_path / "tiles"), "--xy", "1500", "500", "--radius", "100"])
+    cp.main()
+    out = cd / "clip_1500_500"
+    names = {n for n, _ in pyogrio.list_layers(out / "layers.gpkg")}
+    assert {"c_crossings", "b_channels", "roads", "a_channels", "a_crossings"} <= names
+    import rasterio
+    for f in ("dem.tif", "channel_prob.tif", "dem_routed.tif"):
+        with rasterio.open(out / f) as s:
+            assert s.width > 0 and abs(s.bounds.left - 1400) <= 5
