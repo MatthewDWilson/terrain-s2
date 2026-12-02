@@ -2615,6 +2615,10 @@ road), class (culvert, bridge, recorded, unknown = needs a structure), confidenc
 (lowest DEM within 5 m of each end, dn <= up), crest, barrier height and length, channel width and class, upstream
 area, opening estimate and on-stopbank null for now, evidence JSON, source version, id from the location.
 
+Windows (3 Dec): every stage A run failed in the refinement: pyflwdir 0.5.12's `path` passes the grid's transform to
+compiled code, which numba cannot type (0.6.0, in the sandbox, accepts it). `catchment_refine.trace_down` follows the
+downstream-cell array instead; checked under 0.5.12 and 0.6.0, and the SH12-like comparison is unchanged.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

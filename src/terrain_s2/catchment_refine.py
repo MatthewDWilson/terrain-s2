@@ -42,6 +42,19 @@ def _xy(T, r, c):
     return float(T.c + (c + 0.5) * T.a), float(T.f + (r + 0.5) * T.e)
 
 
+def trace_down(idxs_ds, start, max_cells):
+    """Linear indices downstream from ``start`` (included) along ``idxs_ds`` (pyflwdir's downstream cell of each cell),
+    to a pit or ``max_cells`` steps. (pyflwdir 0.5.12's ``path`` passes the grid's transform to compiled code, which
+    numba cannot type: every stage A run failed on Windows, 3 Dec.)"""
+    out = [int(start)]
+    for _ in range(max_cells):
+        nxt = int(idxs_ds[out[-1]])
+        if nxt == out[-1] or nxt < 0 or nxt >= len(idxs_ds):
+            break
+        out.append(nxt)
+    return np.asarray(out, int)
+
+
 def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P, log=print):
     import pyflwdir
     from rasterio.features import rasterize, shapes
@@ -96,8 +109,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     target = z_ref - P["extend_drop_m"]
     rec.update(z_ref=round(z_ref, 2), z_target=round(target, 2))
     flw = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
-    paths, _ = flw.path(idxs=np.array([r0 * shape[1] + c0]), max_length=P["extend_max_m"], unit="m")
-    path = np.asarray(paths[0], int)
+    path = trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
     fk = max(1, int(round(P["flank_m"] / res)))
     stop, why = len(path) - 1, "distance or the DEM's edge"
     dist = 0.0
@@ -106,6 +118,9 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
         if i:
             pr, pc = divmod(int(path[i - 1]), shape[1])
             dist += res * np.hypot(r - pr, c - pc)
+            if dist > P["extend_max_m"]:
+                stop, why = i - 1, "distance"
+                break
         if cm[r, c]:
             continue                              # still inside MfE's polygon
         w = z[max(r - fk, 0):r + fk + 1, max(c - fk, 0):c + fk + 1]

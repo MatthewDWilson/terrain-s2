@@ -63,3 +63,10 @@ def test_structures_layer(tmp_path):
     assert abs(c.geometry.coords[0][0] - 60) < 1 and len(c.id) == 16 and "network_v2" in c.source_version
     u = S[S["class"] == "unknown"].iloc[0]
     assert u.needs_structure and u.confidence is None or np.isnan(u.confidence)
+
+
+def test_trace_down():
+    """The downstream path from pyflwdir's downstream-cell array, to a pit or a number of steps."""
+    from terrain_s2.catchment_refine import trace_down
+    ds = np.array([1, 2, 3, 3, 0])                            # 0 -> 1 -> 2 -> 3 (a pit); 4 -> 0
+    assert trace_down(ds, 4, 10).tolist() == [4, 0, 1, 2, 3] and trace_down(ds, 4, 2).tolist() == [4, 0, 1]
