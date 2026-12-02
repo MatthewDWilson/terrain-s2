@@ -2584,6 +2584,37 @@ unknown); candidates with a line keep it; recorded structures count as certain (
 SH12 clip as a catchment of its own (real DEM, candidates, stage B channels, roads, OSM): as run on 24 Nov the network
 crossed 132 m away, at the river bridge; with the cuts rebuilt, through the culvert, 0.9 m from it (p_structure 0.65).
 
+**Stage A v4: the catchment from the LiDAR; the reconciliation; the structures layer** (3 Dec). Matt (3 Dec): at SH12 a
+side channel drains into the main channel downstream (north) of the sea-draining catchment's boundary, so clipping to
+it made stage A find another path; MfE's boundaries come from LINZ's 1:50,000 MHWS line and are generalised alike.
+Agreed: process a buffered area; extend the outlet downstream below spring high water (the LiDAR is flown within three
+hours of low tide), along the main channel only; redefine the catchment from the LiDAR on the coarse DEM, with guards;
+join neighbouring catchments by two passes (pass 1 independent, pass 2 one reconciliation, the same whatever the
+order), not a first-come register. Second site: catch_id 4383, draining to a shared estuary, with a small MfE
+"catchment" (8680) wholly on the estuary at its outlet, an artefact: reconciliation by outlets merges it into 4383.
+
+`catchment_refine.refine` (stage A v4, default on; `refine_catchment: false` for v3): over the catchment plus 1 km, on
+the conditioned 5 m DEM, breached; the exit where the main OSM waterway leaves MfE's polygon (else the routing's mouth);
+the reference level the median height of MfE's boundary within 100 m of the exit (about MHWS); down the routed flow
+until the ground within 25 m is 2 m below it (or 1 km, or the DEM's edge); the processing area MfE's polygon + 150 m
+plus the path + 100 m; the catchment the cells draining to the path's end; guards: MfE's polygon kept under 0.5 km2,
+or when the area changes by more than 30 % or the overlap (IoU) is under 0.7. A LiDAR catchment keeps its flats (not
+masked as sea). Summary `catchment_area` (source, areas, IoU, gained and lost, levels, extension); layers `catchment`
+and `outlet_path`. A synthetic SH12-like test (a side channel turning across MfE's line to join the main channel):
+with MfE's polygon, the side channel ends 185 m from its junction and 0.67 km of flow paths carry it elsewhere; from
+the LiDAR, it reaches its junction, no flow paths. `network_v2` stage A: `overlap_m` 1000.
+
+`scripts/reconcile_catchments.py` (pass 2): merge where a catchment's outlet lies in another's pass 1 catchment (the
+group takes the identity of the largest, `merged_ids` the others); contested ground to the MfE owner, else the larger;
+unclaimed ground stays with its MfE owner; `--write-back` puts `catchment_final` and `outlet_final` in each kept
+folder's `catchment.gpkg`, which stage A then uses as is (merged members get `MERGED.json`).
+
+S2-7, the structures layer (`structures_layer.py`, stage A's `structures` layer): one row per road crossing of the
+network, with the design's fields (§6.2): cutline upstream -> downstream (the candidate's, else rebuilt across the
+road), class (culvert, bridge, recorded, unknown = needs a structure), confidence (p_structure, a ranking), inverts
+(lowest DEM within 5 m of each end, dn <= up), crest, barrier height and length, channel width and class, upstream
+area, opening estimate and on-stopbank null for now, evidence JSON, source version, id from the location.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

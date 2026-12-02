@@ -88,9 +88,9 @@ def test_stage_a_v2_routes_one_network_to_the_coast(tmp_path):
     s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", log=lambda m: None,
                          trace_points=[(1500.0, 500.0), (700.0, 500.0)])
     o = s["outlet"]["chosen"]
-    assert o["method"] == "osm" and o["waterway"] == "Test River" and o["x"] > 1950 and abs(o["y"] - 500) < 10
+    assert o["method"] in ("osm", "lidar") and o["waterway"] == "Test River" and o["x"] > 1950 and abs(o["y"] - 500) < 10
     off = s["offsets"]
-    assert off["stage_b"]["median_m"] < 1.0 and s["mapped"]["covered"] > 0.97 and s["version"] == 3
+    assert off["stage_b"]["median_m"] < 1.0 and s["mapped"]["covered"] > 0.97 and s["version"] == 4
     N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
     routed = N[N.channel_source == "routed"]
     from shapely import union_all
@@ -291,3 +291,94 @@ def test_cutlines_rebuilt_across_the_road():
     assert cuts[1][0].length == pytest.approx(50.0) and cuts[2][1] == 1.0   # unknown gap: 15 m + 10; recorded: certain
     line = gpd.GeoDataFrame(dict(p_structure=[0.8]), geometry=[L([(0, 10), (10, 0)])], crs=2193)
     assert RN.cutlines(line, None, RN.DEFAULTS)[0][0].equals(line.geometry.iloc[0])
+
+
+def _tile_z(root, name, x0, zfun, reaches, waterways=None, coast=None, roads=None):
+    """A tile with a DEM from zfun(X, Y) (1 m, the core 1000 x 1000 m from x0 plus a 60 m buffer)."""
+    import rasterio
+    run, b = root / "runs" / name, root / "tiles" / name
+    run.mkdir(parents=True)
+    b.mkdir(parents=True)
+    gpd.GeoDataFrame(geometry=[box(x0, 0, x0 + 1000, 1000)], crs=2193).to_file(b / "aoi.geojson")
+    n = 1000 + 2 * B
+    T = Affine(1, 0, x0 - B, 0, -1, 1000 + B)
+    X, Y = np.meshgrid(x0 - B + np.arange(n) + 0.5, 1000 + B - np.arange(n) - 0.5)
+    dataio.write_stack(b / "dem.tif", {"z": zfun(X, Y).astype(np.float32)}, T, "EPSG:2193")
+    with rasterio.open(run / "channel_prob.tif", "w", driver="GTiff", height=n, width=n, count=1, dtype="uint8",
+                       crs="EPSG:2193", transform=T, nodata=255) as f:
+        f.write(np.zeros((n, n), np.uint8), 1)
+    g = gpd.GeoDataFrame(reaches, geometry="geometry", crs=2193) if reaches else \
+        gpd.GeoDataFrame(dict(channel_source=["physics"]), geometry=[L([(x0 + 1, 999), (x0 + 2, 999)])], crs=2193)
+    g.to_file(run / "network_b.gpkg", layer="channels", driver="GPKG")
+    g.to_file(run / "network.gpkg", layer="channels", driver="GPKG")
+    if waterways is not None:
+        waterways.to_file(b / "context.gpkg", layer="osm_waterways", driver="GPKG")
+    if coast is not None:
+        gpd.GeoDataFrame(geometry=[coast], crs=2193).to_file(b / "context.gpkg", layer="osm_coastline", driver="GPKG")
+    if roads is not None:
+        roads.to_file(b / "roads.gpkg", layer="roads", driver="GPKG")
+
+
+def _estuary_z(X, Y):
+    """Land falling east to tidal flats at -2.5 m beyond x 1950; a main valley at y 500, a side valley at y 850 that
+    turns south past x 1800 (MfE's boundary) to join it at x 1900; divides on the catchment's other edges."""
+    yc2 = np.where(X < 1800, 850.0, np.clip(850.0 - (X - 1800) * 3.3, 520, 850))
+    v = 0.004 * np.minimum(np.abs(Y - 500), np.abs(Y - yc2))
+    z = 4.0 - X * 0.002 + v
+    z = np.where(Y < 0, 4.0 - X * 0.002 + 0.004 * 500 + 0.01 * Y, z)            # divides: falling outwards
+    z = np.where(Y > 1000, 4.0 - X * 0.002 + 0.004 * 150 - 0.01 * (Y - 1000), z)
+    z = np.where(X < 0, 4.0 + v + 0.01 * X, z)
+    return np.where(X > 1950, -2.5 + 0.001 * np.abs(Y - 500), z)
+
+
+def test_stage_a_v4_catchment_from_the_lidar(tmp_path):
+    """Like SH12 (3 Dec): MfE's boundary (x 1800) cuts a side channel that joins the main channel just outside it.
+    The outlet moves down the channel to the flats, the catchment follows the LiDAR, and the side channel reaches the
+    outlet through its real junction."""
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["Test River"]), geometry=[L([(50, 500), (2150, 500)])],
+                            crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)])), _reach(L([(300, 850), (1000, 850)]))]
+    t2 = [_reach(L([(1000, 500), (1950, 500)])), _reach(L([(1000, 850), (1800, 850), (1900, 520)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, [])):
+        _tile_z(tmp_path, name, x0, _estuary_z, r, waterways=main,
+                coast=L([(2190, 0), (2190, 1000)]) if name == "T3" else None)
+    cd = tmp_path / "catchments" / "est"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0),
+                         log=lambda m: None)
+    c = s["catchment_area"]
+    assert c["source"] == "lidar" and c["extend_m"] > 100 and c["outlet_x"] > 1930, c
+    assert c["z_ref"] > 0 and c["z_target"] == pytest.approx(c["z_ref"] - 2.0) and c["iou"] > 0.7
+    assert s["outlet"]["chosen"]["method"] == "lidar" and s["outlet"]["chosen"]["x"] > 1930
+    N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
+    from shapely import union_all
+    from shapely.geometry import Point
+    u = union_all(N[N.class_v2 != "flow path"].geometry.to_numpy())
+    assert u.distance(Point(1850, 685)) < 15                      # the side channel, beyond MfE's line, to its junction
+    names = {n for n, _ in __import__("pyogrio").list_layers(cd / "network_a.gpkg")}
+    assert {"catchment", "outlet_path"} <= names
+
+
+def test_refinement_guards(tmp_path):
+    """A catchment below the minimum size keeps MfE's polygon, with the reason."""
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["R"]), geometry=[L([(50, 500), (2150, 500)])], crs=2193)
+    for name, x0 in (("T1", 0), ("T2", 1000), ("T3", 2000)):
+        _tile_z(tmp_path, name, x0, _estuary_z, [_reach(L([(x0 + 10, 500), (x0 + 990, 500)]))], waterways=main)
+    cd = tmp_path / "catchments" / "g"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["g"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(refine_min_km2=5.0, overlap_m=1000.0),
+                         log=lambda m: None)
+    assert s["catchment_area"]["source"] == "mfe" and "under 5.0 km2" in s["catchment_area"]["reason"]
+    s2 = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(refine_catchment=False),
+                          log=lambda m: None)
+    assert s2["catchment_area"]["source"] == "mfe" and "reason" not in s2["catchment_area"]

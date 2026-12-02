@@ -1,0 +1,65 @@
+"""Pass 2 of the catchment reconciliation (scripts/reconcile_catchments.py), and the structures layer (S2-7)."""
+import importlib.util
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+from shapely.geometry import LineString as L
+from shapely.geometry import Point, box
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("rc", ROOT / "scripts" / "reconcile_catchments.py")
+RC = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(RC)
+
+
+def _cat(i, mfe, poly, outlet, src="lidar"):
+    return dict(id=i, folder=Path("."), mfe=mfe, poly=poly, outlet=outlet, source=src)
+
+
+def test_an_estuary_artefact_merges_into_the_catchment_draining_through_it():
+    """4383 / 8680 (3 Dec): a small MfE 'catchment' on the flats at 4383's outlet; 4383's extension reaches into it."""
+    big = _cat("4383", box(0, 0, 1000, 1000), box(0, 0, 1100, 1000), Point(1090, 500))
+    flats = _cat("8680", box(1000, 400, 1200, 600), box(1000, 400, 1200, 600), Point(1190, 500))
+    other = _cat("9000", box(0, 1000, 1000, 2000), box(0, 960, 1000, 2000), Point(1000, 1500))    # claims 40 m of 4383
+    for order in ([big, flats, other], [other, flats, big]):                  # the same whatever the order
+        groups, contested, unclaimed = RC.reconcile(order)
+        ids = {g["id"]: g for g in groups}
+        assert set(ids) == {"4383", "9000"} and ids["4383"]["merged_ids"] == ["8680"]
+        assert ids["4383"]["poly"].contains(Point(1150, 500))                  # the flats are 4383's
+        assert len(contested) == 1 and ids["9000"]["poly"].intersection(ids["4383"]["poly"]).area < 1.0
+        assert not ids["9000"]["poly"].contains(Point(500, 980)) and ids["4383"]["poly"].contains(Point(500, 980))
+
+
+def test_unclaimed_ground_stays_with_its_mfe_owner():
+    a = _cat("a", box(0, 0, 1000, 1000), box(0, 0, 900, 1000), Point(900, 500))
+    groups, _, unclaimed = RC.reconcile([a])
+    assert len(unclaimed) == 1 and unclaimed[0]["owner"] == "a" and groups[0]["poly"].contains(Point(950, 500))
+
+
+def test_structures_layer(tmp_path):
+    """Crossings become structures: a cutline upstream to downstream, inverts, crest, class, confidence, id."""
+    from affine import Affine
+
+    from terrain_s2 import dataio
+    from terrain_s2 import routed_network as RN
+    from terrain_s2.structures_layer import structures
+    n = 200
+    X, Y = np.meshgrid(np.arange(n) + 0.5, n - np.arange(n) - 0.5)
+    z = 5.0 - X * 0.01 + np.where(np.abs(Y - 100) <= 6, 3.0, 0.0)               # a road embankment along y = 100
+    dataio.write_stack(tmp_path / "dem.tif", {"z": z.astype(np.float32)}, Affine(1, 0, 0, 0, -1, n), "EPSG:2193")
+    roads = gpd.GeoDataFrame(geometry=[L([(0, 100), (200, 100)])], crs=2193)
+    cand = gpd.GeoDataFrame(dict(tier=["high", "bridge"], p_structure=[0.7, 0.99], gap_m=[12.0, 20.0],
+                                 source=["testA", "testB"]), geometry=[Point(60, 100), Point(150, 100)], crs=2193)
+    N = gpd.GeoDataFrame(dict(class_v2=["stream", "stream", "drain"], width_m=[2.0, 8.0, 1.0], upa_m2=[5e4, 9e5, 1e4]),
+                         geometry=[L([(60, 180), (60, 20)]), L([(150, 180), (150, 20)]), L([(20, 20), (20, 180)])],
+                         crs=2193)
+    Xc = RN.network_crossings(N, roads, cand, RN.DEFAULTS)
+    S = structures(Xc, N, cand, roads, [tmp_path / "dem.tif"], RN.DEFAULTS, model_set="network_v2")
+    assert len(S) == 3 and set(S["class"]) == {"culvert", "bridge", "unknown"}
+    c = S[S["class"] == "culvert"].iloc[0]
+    assert c.confidence == 0.7 and c.barrier_length == 12.0 and c.channel_width == 2.0 and c.upstream_area == 5e4
+    assert c.invert_dn <= c.invert_up and c.crest_elevation > c.invert_up + 2.5 and 2.5 < c.barrier_height < 3.5
+    assert abs(c.geometry.coords[0][0] - 60) < 1 and len(c.id) == 16 and "network_v2" in c.source_version
+    u = S[S["class"] == "unknown"].iloc[0]
+    assert u.needs_structure and u.confidence is None or np.isnan(u.confidence)

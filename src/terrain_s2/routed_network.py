@@ -303,9 +303,10 @@ def choose_outlet(z5, T5, sea_mask, P, osm_xy=None, osm_rec=None):
             j = int(np.argmin(d))
             if d[j] <= P["outlet_snap_m"]:
                 out = int(rr[j] * z5.shape[1] + cc[j])
-                method = dict(method="given" if P.get("outlet_xy") else "osm", snapped_m=round(float(d[j]), 1),
+                method = dict(method=(P.get("outlet_method") or "given") if P.get("outlet_xy") else "osm",
+                              snapped_m=round(float(d[j]), 1),
                               **({k: v for k, v in (osm_rec or {}).items() if k != "method"} if not P.get("outlet_xy")
-                                 else {}))
+                                 else dict(P.get("outlet_info") or {})))
             else:
                 method = dict(method="routing", osm_point_too_far_m=round(float(d[j]), 1))
     elif osm_rec is not None:
@@ -820,6 +821,7 @@ def network_crossings(lines, roads, crossings, P):
     X["p_structure"] = np.nan
     X["tier"] = None
     X["candidate_m"] = np.nan
+    X["candidate"] = -1
     if crossings is not None and len(crossings):
         ct = STRtree(crossings.geometry.to_numpy())
         ps = _p_structure(crossings, P)
@@ -828,6 +830,7 @@ def network_crossings(lines, roads, crossings, P):
             d = crossings.geometry.iloc[j].distance(p)
             if d <= P["crossing_search_m"]:
                 X.loc[X.index[i], ["p_structure", "candidate_m"]] = [round(float(ps[j]), 3), round(float(d), 1)]
+                X.loc[X.index[i], "candidate"] = int(j)
                 X.loc[X.index[i], "tier"] = str(crossings.tier.iloc[j]) if "tier" in crossings else None
     X["needs_structure"] = X.p_structure.isna()
     return X
@@ -1090,8 +1093,12 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     from .catchment_mode import _layer, assemble, sample_z
     P = dict(DEFAULTS, **(params or {}))
     cd = Path(catchment_dir)
+    from .catchment_refine import DEFAULTS as RD
+    P = dict(RD, **P)
     cat = gpd.read_file(cd / "catchment.gpkg", layer="catchment").to_crs(2193)
     catchment = cat.geometry.iloc[0]
+    fixed = _layer(cd / "catchment.gpkg", "catchment_final")      # from the reconciliation (two passes): used as is
+    fixed_outlet = _layer(cd / "catchment.gpkg", "outlet_final")
     if tiles is None:
         tiles = list(gpd.read_file(cd / "catchment.gpkg", layer="tiles").tile_id)
     tiles = [t for t in tiles if (Path(runs) / t / "network.gpkg").exists()]
@@ -1132,13 +1139,36 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                          crs=2193) if len(Mp) else R[["geometry"]].copy()
     ev_all = np.r_[ev, np.ones(len(Mp))]
     ev_burn = np.r_[ev, np.full(len(Mp), P["burn_mapped_m"] / P["burn_max_m"])]
-    # 2. the conditioned coarse DEM, the outlet, the routing
+    # 2. the catchment (MfE's; from the LiDAR, stage A v4; or the reconciled one), then the conditioned coarse DEM,
+    # the outlet, the routing
+    refined, path_line = None, None
+    catch_rec = dict(source="mfe", area_mfe_km2=round(catchment.area / 1e6, 4))
+    if fixed is not None and len(fixed):
+        catchment = fixed.to_crs(2193).geometry.union_all()
+        catch_rec = dict(source="reconciled", area_km2=round(catchment.area / 1e6, 4))
+        if fixed_outlet is not None and len(fixed_outlet):
+            g = fixed_outlet.to_crs(2193).geometry.iloc[0]
+            P["outlet_xy"] = (g.x, g.y)
+            P["outlet_method"] = "reconciled"
+        refined = catchment
+    elif P.get("refine_catchment"):
+        from .catchment_refine import refine as refine_catchment
+        poly, oxy_r, rrec, path_line = refine_catchment(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P,
+                                              log=log)
+        catch_rec = dict(rrec, source="lidar" if poly is not None else "mfe")
+        if poly is not None:
+            catchment, refined = poly, poly
+            P["outlet_xy"] = oxy_r
+            P["outlet_method"] = "lidar"
+            P["outlet_info"] = dict(waterway=rrec.get("waterway"), extend_m=rrec.get("extend_m"))
+        else:
+            log(f"catchment: MfE's polygon ({rrec.get('reason')})")
     T5, shape5 = grid_for(catchment, P["res_m"])
     z5 = coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T5, shape5, P, roads=roads)
     cmask = rasterize([(catchment, 1)], out_shape=shape5, transform=T5, fill=0) > 0
     sea_mask = rasterize([(g, 1) for g in sea], out_shape=shape5, transform=T5, fill=0, all_touched=True) > 0 if sea \
         else np.zeros(shape5, bool)
-    z5[~cmask | sea_mask] = NODATA
+    z5[(~cmask | sea_mask) if refined is None else ~cmask] = NODATA    # a LiDAR catchment keeps its flats
     if not (z5 != NODATA).any():
         raise RuntimeError("no DEM inside the catchment")
     z5 = breach(z5, P)
@@ -1315,6 +1345,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         ua.append(float(upa[r, q].max()))
     N["upa_m2"] = np.where(N.upa_m2.notna(), N.upa_m2, ua) if "upa_m2" in N else ua
     X = network_crossings(N, roads, cross, P)
+    from .structures_layer import structures
+    ST = structures(X, N, cross, roads, dem_files, P, model_set=P.get("model_set_name"))
     # coverage of the mapped lines, offsets
     def coverage(M_, net):
         if not len(M_) or not len(net):
@@ -1331,7 +1363,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         return round(cov / tot, 4) if tot else None
     km = lambda g: round(float(g.length.sum()) / 1000, 3)
     inside = N[N.intersects(catchment)]
-    summary = dict(version=3, catchment=str(cat.catchment_id.iloc[0]) if "catchment_id" in cat else cd.name,
+    summary = dict(version=4, catchment=str(cat.catchment_id.iloc[0]) if "catchment_id" in cat else cd.name,
+                   catchment_area=catch_rec,
                    tiles=len(tiles), params={k: (list(v) if isinstance(v, tuple) else v) for k, v in P.items()},
                    evidence=ev_info, outlet=orep,
                    offsets=dict(stage_b=offset_stats(N[N.channel_source == "routed"], R),
@@ -1349,6 +1382,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                    class_sources={k: int(v) for k, v in N.class_source.value_counts().items()},
                    strahler_km={int(k): km(N[N.strahler == k]) for k in sorted(N.strahler.dropna().unique())}
                    if "strahler" in N else {},
+                   structures=dict(total=int(len(ST)), **({k: int(v) for k, v in ST["class"].value_counts().items()}
+                                                          if len(ST) else {})),
                    crossings=dict(total=int(len(X)), with_candidate=int((~X.needs_structure).sum()) if len(X) else 0,
                                   needs_structure=int(X.needs_structure.sum()) if len(X) else 0,
                                   needs_structure_on_flow_paths=int((X.needs_structure & (X.cls == "flow path")).sum())
@@ -1373,6 +1408,13 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         o = orep["chosen"]
         gpd.GeoDataFrame([dict(kind="outlet", method=o.get("method"))], geometry=gpd.points_from_xy([o["x"]], [o["y"]]),
                          crs=2193).to_file(f, layer="outlet", driver="GPKG")
+        gpd.GeoDataFrame([dict(source=catch_rec.get("source"), area_km2=round(catchment.area / 1e6, 4))],
+                         geometry=[catchment], crs=2193).to_file(f, layer="catchment", driver="GPKG")
+        if path_line is not None:
+            gpd.GeoDataFrame([dict(kind="outlet extension", length_m=round(path_line.length, 1))], geometry=[path_line],
+                             crs=2193).to_file(f, layer="outlet_path", driver="GPKG")
+        if len(ST):
+            ST.to_file(f, layer="structures", driver="GPKG")
         import rasterio
         with rasterio.open(cd / "dem_routed.tif", "w", driver="GTiff", height=shape5[0], width=shape5[1], count=1,
                            dtype="float32", crs="EPSG:2193", transform=T5, nodata=NODATA, compress="deflate") as w_:

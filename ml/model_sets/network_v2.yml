@@ -16,5 +16,7 @@ river_mask: physics
 stage_b: {}
 stage_a:
   presence_model: models/channel_presence/model.pkl
+  overlap_m: 1000               # stage B's reaches read this far out: the outlet may move up to extend_max_m (1000 m)
+  refine_catchment: true        # the catchment from the LiDAR (stage A v4, 3 Dec); MfE's polygon kept by the guards
   presence_threshold: null      # the model's own: the stricter 0.258 halved catchment 655's network and lost its
                                 # first-order channels (5 Nov); the lenient one looked reasonable on both sites

@@ -1,0 +1,149 @@
+"""The catchment from the LiDAR, starting from MfE's sea-draining catchment (stage A version 4; Matt, 3 Dec 2026).
+
+MfE's catchments are drawn at about 1:50,000 and end at LINZ's mean high water springs line, so near the coast they can
+decide where water goes: at SH12 a side channel that drains to the main channel downstream (north) of the boundary was
+cut off, and stage A routed it another way. The LiDAR is flown within three hours of low tide, so it carries the
+channels below MHWS. Here:
+
+1. **A larger window**: the catchment plus ``extend_max_m``, on stage A's conditioned 5 m DEM (``coarse_dem``: channels
+   burned by evidence, culverts cut), breached by least cost.
+2. **The exit**: where the main OSM waterway leaves the MfE polygon (``routed_network.osm_outlet``), else the routing's
+   mouth (``choose_outlet``).
+3. **Downstream to below spring high water, along the channel only**: the reference level is the median height of the
+   MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows); the path goes down the
+   routed flow from the exit until the ground around it (the median within ``flank_m``) is ``extend_drop_m`` below that
+   level, or ``extend_max_m`` is reached, or the DEM ends. Only the path is added, so catchments sharing an estuary are
+   not merged across its flats.
+4. **The catchment from the LiDAR**: the processing area is the MfE polygon buffered by ``domain_m`` plus the path
+   buffered by ``corridor_m``; routed there (pyflwdir, outlets at the edge), the catchment is every cell draining to
+   the path's end.
+5. **Guards**: below ``refine_min_km2`` of MfE area, or when the area changes by more than ``refine_max_change`` or the
+   overlap with MfE (intersection over union) falls below ``refine_min_iou``, MfE's polygon is kept and the reason
+   reported.
+
+``refine`` returns (polygon or None, outlet (x, y) or None, record, path line or None). The record carries the areas,
+the overlap, the levels, the path length and the reason when MfE's polygon is kept.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+DEFAULTS = dict(refine_catchment=True, domain_m=150.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
+                flank_m=25.0, corridor_m=100.0, refine_min_km2=0.5, refine_max_change=0.3, refine_min_iou=0.7)
+
+
+def _cell(T, shape, x, y):
+    r = int(np.clip((T.f - y) // abs(T.e), 0, shape[0] - 1))
+    c = int(np.clip((x - T.c) // T.a, 0, shape[1] - 1))
+    return r, c
+
+
+def _xy(T, r, c):
+    return float(T.c + (c + 0.5) * T.a), float(T.f + (r + 0.5) * T.e)
+
+
+def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P, log=print):
+    import pyflwdir
+    from rasterio.features import rasterize, shapes
+    from scipy import ndimage as ndi
+    from shapely.geometry import LineString, shape as to_shape
+    from shapely.ops import unary_union
+
+    from . import routed_network as RN
+    P = dict(DEFAULTS, **P)
+    res = P["res_m"]
+    rec = dict(area_mfe_km2=round(catchment.area / 1e6, 4))
+    # 1. the window
+    window = catchment.buffer(P["extend_max_m"])
+    T, shape = RN.grid_for(window, res)
+    z = RN.coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T, shape, P, roads=roads)
+    win = rasterize([(window, 1)], out_shape=shape, transform=T, fill=0) > 0
+    z[~win] = RN.NODATA
+    if not (z != RN.NODATA).any():
+        return None, None, dict(rec, reason="no DEM in the window"), None
+    z = RN.breach(z, P)
+    valid = z != RN.NODATA
+    cm = rasterize([(catchment, 1)], out_shape=shape, transform=T, fill=0) > 0
+    # 2. the exit
+    zc = np.where(cm, z, RN.NODATA).astype(np.float32)
+    oxy, orec = RN.osm_outlet(catchment, W, sea, zc, T, P)
+    if oxy is None:
+        sea_mask = rasterize([(g, 1) for g in sea], out_shape=shape, transform=T, fill=0, all_touched=True) > 0 \
+            if sea else np.zeros(shape, bool)
+        idx, _ = RN.choose_outlet(zc, T, sea_mask, P)
+        oxy = _xy(T, idx // shape[1], idx % shape[1])
+        rec["exit_method"] = "routing"
+    else:
+        rec["exit_method"] = "osm"
+        rec["waterway"] = orec.get("waterway")
+    r0, c0 = _cell(T, shape, *oxy)
+    k = 2                                         # the lowest valid cell within 10 m of the exit
+    rr, cc = np.mgrid[max(r0 - k, 0):min(r0 + k + 1, shape[0]), max(c0 - k, 0):min(c0 + k + 1, shape[1])]
+    zz = np.where(valid[rr, cc], z[rr, cc], np.inf)
+    j = np.unravel_index(int(np.argmin(zz)), zz.shape)
+    if not np.isfinite(zz[j]):
+        return None, None, dict(rec, reason="no DEM at the exit"), None
+    r0, c0 = int(rr[j]), int(cc[j])
+    rec["exit_x"], rec["exit_y"] = _xy(T, r0, c0)
+    # 3. the reference level and the path downstream
+    edge = cm & ndi.binary_dilation(~cm, structure=np.ones((3, 3), bool))
+    er, ec = np.nonzero(edge & valid)
+    ex, ey = T.c + (ec + 0.5) * res, T.f - (er + 0.5) * res
+    near = np.hypot(ex - rec["exit_x"], ey - rec["exit_y"]) <= P["ref_radius_m"]
+    if not near.any():
+        return None, None, dict(rec, reason="no DEM on the boundary near the exit"), None
+    z_ref = float(np.median(z[er[near], ec[near]]))
+    target = z_ref - P["extend_drop_m"]
+    rec.update(z_ref=round(z_ref, 2), z_target=round(target, 2))
+    flw = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
+    paths, _ = flw.path(idxs=np.array([r0 * shape[1] + c0]), max_length=P["extend_max_m"], unit="m")
+    path = np.asarray(paths[0], int)
+    fk = max(1, int(round(P["flank_m"] / res)))
+    stop, why = len(path) - 1, "distance or the DEM's edge"
+    dist = 0.0
+    for i, idx in enumerate(path):
+        r, c = divmod(int(idx), shape[1])
+        if i:
+            pr, pc = divmod(int(path[i - 1]), shape[1])
+            dist += res * np.hypot(r - pr, c - pc)
+        if cm[r, c]:
+            continue                              # still inside MfE's polygon
+        w = z[max(r - fk, 0):r + fk + 1, max(c - fk, 0):c + fk + 1]
+        w = w[w != RN.NODATA]
+        if w.size and float(np.median(w)) <= target:
+            stop, why = i, "below the target level"
+            break
+    path = path[:stop + 1]
+    pts = [_xy(T, *divmod(int(i), shape[1])) for i in path]
+    line = LineString(pts) if len(pts) >= 2 else None
+    o = int(path[-1])
+    oxy2 = _xy(T, *divmod(o, shape[1]))
+    rec.update(extend_m=round(float(line.length) if line is not None else 0.0, 1), extend_stop=why,
+               outlet_x=oxy2[0], outlet_y=oxy2[1])
+    # 4. the catchment from the LiDAR
+    domain = catchment.buffer(P["domain_m"])
+    if line is not None:
+        domain = unary_union([domain, line.buffer(P["corridor_m"])])
+    dm = rasterize([(domain, 1)], out_shape=shape, transform=T, fill=0) > 0
+    zd = np.where(dm, z, RN.NODATA).astype(np.float32)
+    if zd.ravel()[o] == RN.NODATA:
+        return None, None, dict(rec, reason="the outlet is outside the processing area"), line
+    flw2 = pyflwdir.from_dem(zd, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
+    basin = flw2.basins(idxs=np.array([o])) > 0
+    polys = [to_shape(g) for g, v in shapes(basin.astype(np.uint8), mask=basin, transform=T) if v == 1]
+    if not polys:
+        return None, None, dict(rec, reason="no cells drain to the outlet"), line
+    poly = unary_union(polys).buffer(0)
+    a_new, a_mfe = poly.area, catchment.area
+    iou = poly.intersection(catchment).area / max(poly.union(catchment).area, 1.0)
+    change = (a_new - a_mfe) / max(a_mfe, 1.0)
+    rec.update(area_km2=round(a_new / 1e6, 4), change=round(change, 4), iou=round(iou, 4),
+               gained_km2=round(poly.difference(catchment).area / 1e6, 4),
+               lost_km2=round(catchment.difference(poly).area / 1e6, 4))
+    if a_mfe < P["refine_min_km2"] * 1e6:
+        return None, None, dict(rec, reason=f"under {P['refine_min_km2']} km2: MfE's polygon kept"), line
+    if abs(change) > P["refine_max_change"] or iou < P["refine_min_iou"]:
+        return None, None, dict(rec, reason="too different from MfE's polygon: kept MfE's"), line
+    log(f"catchment from the LiDAR: {a_mfe / 1e6:.2f} -> {a_new / 1e6:.2f} km2 (IoU {iou:.3f}); outlet moved "
+        f"{rec['extend_m']:.0f} m downstream ({why})")
+    return poly, oxy2, dict(rec, reason=""), line
