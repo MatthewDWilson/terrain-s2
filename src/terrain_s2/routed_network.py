@@ -1141,7 +1141,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     ev_burn = np.r_[ev, np.full(len(Mp), P["burn_mapped_m"] / P["burn_max_m"])]
     # 2. the catchment (MfE's; from the LiDAR, stage A v4; or the reconciled one), then the conditioned coarse DEM,
     # the outlet, the routing
-    refined, path_line = None, None
+    refined, path_line, cand_poly = None, None, None
     catch_rec = dict(source="mfe", area_mfe_km2=round(catchment.area / 1e6, 4))
     if fixed is not None and len(fixed):
         catchment = fixed.to_crs(2193).geometry.union_all()
@@ -1155,6 +1155,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         from .catchment_refine import refine as refine_catchment
         poly, oxy_r, rrec, path_line = refine_catchment(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P,
                                               log=log)
+        cand_poly = rrec.pop("_polygon", None)
         catch_rec = dict(rrec, source="lidar" if poly is not None else "mfe")
         if poly is not None:
             catchment, refined = poly, poly
@@ -1413,6 +1414,10 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         if path_line is not None:
             gpd.GeoDataFrame([dict(kind="outlet extension", length_m=round(path_line.length, 1))], geometry=[path_line],
                              crs=2193).to_file(f, layer="outlet_path", driver="GPKG")
+        if cand_poly is not None:                 # the LiDAR catchment, used or not (the reason says why not)
+            gpd.GeoDataFrame([dict(used=refined is not None, reason=catch_rec.get("reason") or "",
+                                   area_km2=round(cand_poly.area / 1e6, 4), iou=catch_rec.get("iou"))],
+                             geometry=[cand_poly], crs=2193).to_file(f, layer="catchment_lidar", driver="GPKG")
         if len(ST):
             ST.to_file(f, layer="structures", driver="GPKG")
         import rasterio

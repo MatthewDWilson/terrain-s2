@@ -382,3 +382,31 @@ def test_refinement_guards(tmp_path):
     s2 = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(refine_catchment=False),
                           log=lambda m: None)
     assert s2["catchment_area"]["source"] == "mfe" and "reason" not in s2["catchment_area"]
+
+
+def test_stage_a_v4_with_holes_in_the_dem(tmp_path):
+    """Real LiDAR has holes (water without ground returns): a hole in the river must not capture the drainage above it
+    (4383 and 8680 kept MfE's polygons, 3 Dec). The SH12-like scene again, with a hole in the main channel."""
+    def zfun(X, Y):
+        z = _estuary_z(X, Y)
+        return np.where((np.abs(X - 1200) <= 20) & (np.abs(Y - 500) <= 12), np.nan, z)
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["Test River"]), geometry=[L([(50, 500), (2150, 500)])],
+                            crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)])), _reach(L([(300, 850), (1000, 850)]))]
+    t2 = [_reach(L([(1000, 500), (1950, 500)])), _reach(L([(1000, 850), (1800, 850), (1900, 520)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, [])):
+        _tile_z(tmp_path, name, x0, zfun, r, waterways=main,
+                coast=L([(2190, 0), (2190, 1000)]) if name == "T3" else None)
+    cd = tmp_path / "catchments" / "hole"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0),
+                         log=lambda m: None)
+    c = s["catchment_area"]
+    assert c["source"] == "lidar" and c["iou"] > 0.7 and c["holes_filled"] >= 1, c
+    names = {n for n, _ in __import__("pyogrio").list_layers(cd / "network_a.gpkg")}
+    assert "catchment_lidar" in names                     # the LiDAR catchment, kept or not, for checking

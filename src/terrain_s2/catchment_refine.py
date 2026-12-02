@@ -42,6 +42,22 @@ def _xy(T, r, c):
     return float(T.c + (c + 0.5) * T.a), float(T.f + (r + 0.5) * T.e)
 
 
+def fill_holes(z, nodata):
+    """Missing cells enclosed by data (water without ground returns, gaps) filled from their nearest valid cell, so
+    the routing passes through them: pyflwdir makes every cell beside missing data an outlet, and one hole in a river
+    captured all the drainage above it (catchments 4383 and 8680 kept MfE's polygons, 3 Dec). Missing data open to the
+    window's edge (the sea beyond the LiDAR) stays missing. Returns (z, holes filled, cells filled)."""
+    from scipy import ndimage as ndi
+    valid = z != nodata
+    holes = ndi.binary_fill_holes(valid) & ~valid
+    if not holes.any():
+        return z, 0, 0
+    idx = ndi.distance_transform_edt(~valid, return_distances=False, return_indices=True)
+    z = z.copy()
+    z[holes] = z[idx[0][holes], idx[1][holes]]
+    return z, int(ndi.label(holes)[1]), int(holes.sum())
+
+
 def trace_down(idxs_ds, start, max_cells):
     """Linear indices downstream from ``start`` (included) along ``idxs_ds`` (pyflwdir's downstream cell of each cell),
     to a pit or ``max_cells`` steps. (pyflwdir 0.5.12's ``path`` passes the grid's transform to compiled code, which
@@ -74,6 +90,8 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     z[~win] = RN.NODATA
     if not (z != RN.NODATA).any():
         return None, None, dict(rec, reason="no DEM in the window"), None
+    z, nh, nc = fill_holes(z, RN.NODATA)
+    rec.update(holes_filled=nh, hole_cells_filled=nc)
     z = RN.breach(z, P)
     valid = z != RN.NODATA
     cm = rasterize([(catchment, 1)], out_shape=shape, transform=T, fill=0) > 0
@@ -155,10 +173,12 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     rec.update(area_km2=round(a_new / 1e6, 4), change=round(change, 4), iou=round(iou, 4),
                gained_km2=round(poly.difference(catchment).area / 1e6, 4),
                lost_km2=round(catchment.difference(poly).area / 1e6, 4))
+    rec["_polygon"] = poly                        # the candidate, kept or not, for checking (not in the summary)
     if a_mfe < P["refine_min_km2"] * 1e6:
         return None, None, dict(rec, reason=f"under {P['refine_min_km2']} km2: MfE's polygon kept"), line
     if abs(change) > P["refine_max_change"] or iou < P["refine_min_iou"]:
-        return None, None, dict(rec, reason="too different from MfE's polygon: kept MfE's"), line
+        return None, None, dict(rec, reason=f"too different from MfE's polygon (area {a_mfe / 1e6:.2f} -> "
+                                            f"{a_new / 1e6:.2f} km2, IoU {iou:.2f}): kept MfE's"), line
     log(f"catchment from the LiDAR: {a_mfe / 1e6:.2f} -> {a_new / 1e6:.2f} km2 (IoU {iou:.3f}); outlet moved "
         f"{rec['extend_m']:.0f} m downstream ({why})")
     return poly, oxy2, dict(rec, reason=""), line

@@ -2619,6 +2619,15 @@ Windows (3 Dec): every stage A run failed in the refinement: pyflwdir 0.5.12's `
 compiled code, which numba cannot type (0.6.0, in the sandbox, accepts it). `catchment_refine.trace_down` follows the
 downstream-cell array instead; checked under 0.5.12 and 0.6.0, and the SH12-like comparison is unchanged.
 
+Catchments 4383 and 8680 (3 Dec): stage A kept MfE's polygons ("too different from MfE's polygon") and the outlets did
+not move, so the reconciliation had nothing to merge. Cause: pyflwdir makes every cell beside missing DEM an outlet, and
+real LiDAR has holes (water without ground returns): one hole in a river captures all the drainage above it, leaving a
+sliver for the new outlet. `catchment_refine.fill_holes` fills missing cells enclosed by data from their nearest valid
+cell before the refinement's routing (missing data open to the window's edge stays missing); a test with a hole in the
+river fails as 4383 did without it. The guard's reason now gives the areas and IoU; the summary `holes_filled`;
+`network_a.gpkg` layer `catchment_lidar` holds the LiDAR catchment whether used or not; `stage_a.py` prints
+`catchment_area` and `structures`.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
