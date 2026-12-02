@@ -2628,6 +2628,16 @@ river fails as 4383 did without it. The guard's reason now gives the areas and I
 `network_a.gpkg` layer `catchment_lidar` holds the LiDAR catchment whether used or not; `stage_a.py` prints
 `catchment_area` and `structures`.
 
+4383 and 8680 again (3 Dec), with the holes filled (none were): the path ran the full 1 km (`extend_stop: distance`):
+the estuary's water surface never lay 2 m below the reference level, and on flat water the routed path only wanders.
+The catchment, delineated to the path's last cell on a routing masked to a narrow corridor, then came to 0.01 km2 (4383,
+IoU 0) and 0.44 km2 (8680): on the flats the water left the corridor sideways first. Fixes: the path stops at open water
+(cells flat within `flat_m`, 0.02 m, over 3 x 3 cells on the LiDAR's surface before breaching, below the reference
+level, or beside them), before wandering across or along it; the catchment is every cell whose flow on the same
+routing reaches any cell of the path, within MfE + 150 m and the path's corridor, keeping the parts joined to the path.
+A test of a flat estuary above the target level fails as 4383 did without the fixes; with them the path runs 146 m to
+the water's edge, IoU 0.93.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

@@ -410,3 +410,31 @@ def test_stage_a_v4_with_holes_in_the_dem(tmp_path):
     assert c["source"] == "lidar" and c["iou"] > 0.7 and c["holes_filled"] >= 1, c
     names = {n for n, _ in __import__("pyogrio").list_layers(cd / "network_a.gpkg")}
     assert "catchment_lidar" in names                     # the LiDAR catchment, kept or not, for checking
+
+
+def test_stage_a_v4_onto_flat_water(tmp_path):
+    """Like 4383 (3 Dec): the estuary is a flat water surface above the target level, so the path never gets 2 m below
+    MHWS. It must stop at the water's edge (not wander 1 km across the water or along its shore), and the catchment
+    must be what drains to the path (it had come to 0.01 km2, IoU 0)."""
+    def zfun(X, Y):
+        return np.where(X > 1950, -1.0, _estuary_z(X, Y))
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["R"]), geometry=[L([(50, 500), (2150, 500)])], crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)])), _reach(L([(300, 850), (1000, 850)]))]
+    t2 = [_reach(L([(1000, 500), (1950, 500)])), _reach(L([(1000, 850), (1800, 850), (1900, 520)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, []), ("T4", 3000, [])):
+        _tile_z(tmp_path, name, x0, zfun, r, waterways=main)
+    cd = tmp_path / "catchments" / "flat"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3", "T4"]), geometry=[box(x, 0, x + 1000, 1000) for x in
+                                                                        (0, 1000, 2000, 3000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0), log=lambda m: None)
+    c = s["catchment_area"]
+    assert c["source"] == "lidar" and c["iou"] > 0.85 and "open water" in c["extend_stop"], c
+    assert 100 < c["extend_m"] < 200 and 1940 < c["outlet_x"] < 1970 and abs(c["outlet_y"] - 500) < 15
+    from shapely import union_all
+    from shapely.geometry import Point
+    N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
+    assert union_all(N[N.class_v2 != "flow path"].geometry.to_numpy()).distance(Point(1850, 685)) < 15

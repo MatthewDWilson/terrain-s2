@@ -12,11 +12,11 @@ channels below MHWS. Here:
 3. **Downstream to below spring high water, along the channel only**: the reference level is the median height of the
    MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows); the path goes down the
    routed flow from the exit until the ground around it (the median within ``flank_m``) is ``extend_drop_m`` below that
-   level, or ``extend_max_m`` is reached, or the DEM ends. Only the path is added, so catchments sharing an estuary are
-   not merged across its flats.
-4. **The catchment from the LiDAR**: the processing area is the MfE polygon buffered by ``domain_m`` plus the path
-   buffered by ``corridor_m``; routed there (pyflwdir, outlets at the edge), the catchment is every cell draining to
-   the path's end.
+   level, or it reaches open water (a flat surface, within ``flat_m``, below the reference level: hydro-flattened water,
+   where the routed path only wanders), or ``extend_max_m`` is reached, or the DEM ends. Only the path is added, so
+   catchments sharing an estuary are not merged across its flats.
+4. **The catchment from the LiDAR**: every cell whose flow, on the same routing, reaches the path, within the MfE
+   polygon buffered by ``domain_m`` and the path buffered by ``corridor_m`` (the parts joined to the path).
 5. **Guards**: below ``refine_min_km2`` of MfE area, or when the area changes by more than ``refine_max_change`` or the
    overlap with MfE (intersection over union) falls below ``refine_min_iou``, MfE's polygon is kept and the reason
    reported.
@@ -29,7 +29,7 @@ from __future__ import annotations
 import numpy as np
 
 DEFAULTS = dict(refine_catchment=True, domain_m=150.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
-                flank_m=25.0, corridor_m=100.0, refine_min_km2=0.5, refine_max_change=0.3, refine_min_iou=0.7)
+                flank_m=25.0, flat_m=0.02, corridor_m=100.0, refine_min_km2=0.5, refine_max_change=0.3, refine_min_iou=0.7)
 
 
 def _cell(T, shape, x, y):
@@ -92,6 +92,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
         return None, None, dict(rec, reason="no DEM in the window"), None
     z, nh, nc = fill_holes(z, RN.NODATA)
     rec.update(holes_filled=nh, hole_cells_filled=nc)
+    z0 = z.copy()
     z = RN.breach(z, P)
     valid = z != RN.NODATA
     cm = rasterize([(catchment, 1)], out_shape=shape, transform=T, fill=0) > 0
@@ -129,6 +130,13 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     flw = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
     path = trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
     fk = max(1, int(round(P["flank_m"] / res)))
+    # open water: flat (within flat_m over 3 x 3 cells, on the LiDAR's own surface before breaching) and below the
+    # reference level, or beside such cells (the path stops on reaching it, not after running along its shore)
+    zv = np.where(valid, z0, np.nan)
+    with np.errstate(invalid="ignore"):
+        rng = ndi.maximum_filter(np.nan_to_num(zv, nan=-1e9), 3) - ndi.minimum_filter(np.nan_to_num(zv, nan=1e9), 3)
+        water = valid & (rng <= P["flat_m"]) & (z0 < z_ref)
+    water = ndi.binary_dilation(water, structure=np.ones((3, 3), bool)) & valid
     stop, why = len(path) - 1, "distance or the DEM's edge"
     dist = 0.0
     for i, idx in enumerate(path):
@@ -146,6 +154,9 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
         if w.size and float(np.median(w)) <= target:
             stop, why = i, "below the target level"
             break
+        if water[r, c]:
+            stop, why = i, "open water (a flat surface below the reference level)"
+            break
     path = path[:stop + 1]
     pts = [_xy(T, *divmod(int(i), shape[1])) for i in path]
     line = LineString(pts) if len(pts) >= 2 else None
@@ -153,19 +164,23 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     oxy2 = _xy(T, *divmod(o, shape[1]))
     rec.update(extend_m=round(float(line.length) if line is not None else 0.0, 1), extend_stop=why,
                outlet_x=oxy2[0], outlet_y=oxy2[1])
-    # 4. the catchment from the LiDAR
+    # 4. the catchment from the LiDAR: every cell whose flow (the window's routing, the one the path came from)
+    # reaches the path, within MfE's polygon + domain_m and the path's corridor. (Delineating to the path's last cell
+    # on a routing masked to a narrow corridor let the water leave the corridor sideways on the flats: 4383 came to
+    # 0.01 km2, 3 Dec.)
     domain = catchment.buffer(P["domain_m"])
     if line is not None:
         domain = unary_union([domain, line.buffer(P["corridor_m"])])
     dm = rasterize([(domain, 1)], out_shape=shape, transform=T, fill=0) > 0
-    zd = np.where(dm, z, RN.NODATA).astype(np.float32)
-    if zd.ravel()[o] == RN.NODATA:
-        return None, None, dict(rec, reason="the outlet is outside the processing area"), line
-    flw2 = pyflwdir.from_dem(zd, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
-    basin = flw2.basins(idxs=np.array([o])) > 0
+    basin = (flw.basins(idxs=np.unique(path)) > 0) & dm
+    if not basin.any():
+        return None, None, dict(rec, reason="no cells drain to the outlet path"), line
+    lab, nlab = ndi.label(basin, structure=np.ones((3, 3), bool))
+    keep = np.unique(lab[np.unravel_index(path, shape)])         # the parts joined to the path
+    basin = np.isin(lab, keep[keep > 0])
     polys = [to_shape(g) for g, v in shapes(basin.astype(np.uint8), mask=basin, transform=T) if v == 1]
     if not polys:
-        return None, None, dict(rec, reason="no cells drain to the outlet"), line
+        return None, None, dict(rec, reason="no cells drain to the outlet path"), line
     poly = unary_union(polys).buffer(0)
     a_new, a_mfe = poly.area, catchment.area
     iou = poly.intersection(catchment).area / max(poly.union(catchment).area, 1.0)
