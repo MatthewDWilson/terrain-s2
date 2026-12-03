@@ -5,18 +5,21 @@ decide where water goes: at SH12 a side channel that drains to the main channel 
 cut off, and stage A routed it another way. The LiDAR is flown within three hours of low tide, so it carries the
 channels below MHWS. Here:
 
-1. **A larger window**: the catchment plus ``extend_max_m``, on stage A's conditioned 5 m DEM (``coarse_dem``: channels
-   burned by evidence, culverts cut), breached by least cost.
+1. **A larger window**: the catchment plus ``window_m``, on stage A's conditioned 5 m DEM (``coarse_dem``: channels
+   burned by evidence, culverts cut), enclosed holes filled, breached by least cost.
 2. **The exit**: where the main OSM waterway leaves the MfE polygon (``routed_network.osm_outlet``), else the routing's
    mouth (``choose_outlet``).
 3. **Downstream to below spring high water, along the channel only**: the reference level is the median height of the
    MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows); the path goes down the
    routed flow from the exit until the ground around it (the median within ``flank_m``) is ``extend_drop_m`` below that
    level, or it reaches open water (a flat surface, within ``flat_m``, below the reference level: hydro-flattened water,
-   where the routed path only wanders), or ``extend_max_m`` is reached, or the DEM ends. Only the path is added, so
-   catchments sharing an estuary are not merged across its flats.
-4. **The catchment from the LiDAR**: every cell whose flow, on the same routing, reaches the path, within the MfE
-   polygon buffered by ``domain_m`` and the path buffered by ``corridor_m`` (the parts joined to the path).
+   where the routed path only wanders), or another channel joins it whose own catchment is more than ``join_jump`` of
+   what the path already drains and at least ``join_min_km2`` (another river sharing the estuary: stopping there keeps
+   the two apart), or ``extend_max_m`` is reached, or the DEM ends.
+4. **The catchment from the LiDAR**: every cell of the window whose flow, on the same routing, reaches the new outlet,
+   with nothing excluded away from the river (Matt, 3 Dec: a corridor of 100 m around the path left a 200 m strip down
+   the channel and cut out ground to the north and south that drains through the outlet). ``window_edge_km``: how much
+   of the catchment's edge lies on the window's (more than 0: ``window_m`` may be too small there).
 5. **Guards**: below ``refine_min_km2`` of MfE area, or when the area changes by more than ``refine_max_change`` or the
    overlap with MfE (intersection over union) falls below ``refine_min_iou``, MfE's polygon is kept and the reason
    reported.
@@ -28,8 +31,9 @@ from __future__ import annotations
 
 import numpy as np
 
-DEFAULTS = dict(refine_catchment=True, domain_m=150.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
-                flank_m=25.0, flat_m=0.02, corridor_m=100.0, refine_min_km2=0.5, refine_max_change=0.3, refine_min_iou=0.7)
+DEFAULTS = dict(refine_catchment=True, window_m=1500.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
+                flank_m=25.0, flat_m=0.02, join_jump=0.2, join_min_km2=0.5, refine_min_km2=0.5, refine_max_change=0.3,
+                refine_min_iou=0.7)
 
 
 def _cell(T, shape, x, y):
@@ -58,6 +62,23 @@ def fill_holes(z, nodata):
     return z, int(ndi.label(holes)[1]), int(holes.sum())
 
 
+def confluence_stop(path, upa, outside, P, inside_share=None):
+    """The index on ``path`` at which another river joins: the first step (outside MfE's polygon, ``outside``) where the
+    upstream area grows by more than ``join_jump`` of what the path drained and by at least ``join_min_km2``, and the
+    ground that joins lies mostly outside MfE's polygon (``inside_share(i)`` < 0.5: a channel from inside the polygon
+    that joins just outside it is the catchment's own, as SH12's side channel); None when none does."""
+    a = np.asarray(upa, float)
+    for i in range(1, len(path)):
+        if not outside[i]:
+            continue
+        prev, cur = a[path[i - 1]], a[path[i]]
+        if cur - prev >= P["join_min_km2"] * 1e6 and cur > prev * (1.0 + P["join_jump"]):
+            if inside_share is not None and inside_share(i) >= 0.5:
+                continue
+            return i
+    return None
+
+
 def trace_down(idxs_ds, start, max_cells):
     """Linear indices downstream from ``start`` (included) along ``idxs_ds`` (pyflwdir's downstream cell of each cell),
     to a pit or ``max_cells`` steps. (pyflwdir 0.5.12's ``path`` passes the grid's transform to compiled code, which
@@ -83,7 +104,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     res = P["res_m"]
     rec = dict(area_mfe_km2=round(catchment.area / 1e6, 4))
     # 1. the window
-    window = catchment.buffer(P["extend_max_m"])
+    window = catchment.buffer(max(P["window_m"], P["extend_max_m"] + 200.0))
     T, shape = RN.grid_for(window, res)
     z = RN.coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T, shape, P, roads=roads)
     win = rasterize([(window, 1)], out_shape=shape, transform=T, fill=0) > 0
@@ -157,6 +178,15 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
         if water[r, c]:
             stop, why = i, "open water (a flat surface below the reference level)"
             break
+    upa = flw.upstream_area("m2").ravel()
+    outside = np.array([not cm.ravel()[int(i)] for i in path])
+    def inside_share(i):                          # the share of the joining ground inside MfE's polygon
+        add = (flw.basins(idxs=np.array([path[i]])) > 0) & ~(flw.basins(idxs=np.array([path[i - 1]])) > 0)
+        return float((add & cm).sum()) / max(int(add.sum()), 1)
+    j = confluence_stop(path[:stop + 1], upa, outside[:stop + 1], P, inside_share)
+    if j is not None:
+        rec["joined_km2"] = round(float(upa[path[j]] - upa[path[j - 1]]) / 1e6, 3)
+        stop, why = j - 1, f"another channel joins (+{rec['joined_km2']} km2)"
     path = path[:stop + 1]
     pts = [_xy(T, *divmod(int(i), shape[1])) for i in path]
     line = LineString(pts) if len(pts) >= 2 else None
@@ -164,23 +194,15 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     oxy2 = _xy(T, *divmod(o, shape[1]))
     rec.update(extend_m=round(float(line.length) if line is not None else 0.0, 1), extend_stop=why,
                outlet_x=oxy2[0], outlet_y=oxy2[1])
-    # 4. the catchment from the LiDAR: every cell whose flow (the window's routing, the one the path came from)
-    # reaches the path, within MfE's polygon + domain_m and the path's corridor. (Delineating to the path's last cell
-    # on a routing masked to a narrow corridor let the water leave the corridor sideways on the flats: 4383 came to
-    # 0.01 km2, 3 Dec.)
-    domain = catchment.buffer(P["domain_m"])
-    if line is not None:
-        domain = unary_union([domain, line.buffer(P["corridor_m"])])
-    dm = rasterize([(domain, 1)], out_shape=shape, transform=T, fill=0) > 0
-    basin = (flw.basins(idxs=np.unique(path)) > 0) & dm
+    # 4. the catchment from the LiDAR: every cell of the window whose flow reaches the new outlet
+    basin = flw.basins(idxs=np.array([o])) > 0
     if not basin.any():
-        return None, None, dict(rec, reason="no cells drain to the outlet path"), line
-    lab, nlab = ndi.label(basin, structure=np.ones((3, 3), bool))
-    keep = np.unique(lab[np.unravel_index(path, shape)])         # the parts joined to the path
-    basin = np.isin(lab, keep[keep > 0])
+        return None, None, dict(rec, reason="no cells drain to the outlet"), line
+    rim = win & ndi.binary_dilation(~win, structure=np.ones((3, 3), bool))
+    rec["window_edge_km"] = round(float((basin & rim).sum()) * res / 1000, 3)
     polys = [to_shape(g) for g, v in shapes(basin.astype(np.uint8), mask=basin, transform=T) if v == 1]
     if not polys:
-        return None, None, dict(rec, reason="no cells drain to the outlet path"), line
+        return None, None, dict(rec, reason="no cells drain to the outlet"), line
     poly = unary_union(polys).buffer(0)
     a_new, a_mfe = poly.area, catchment.area
     iou = poly.intersection(catchment).area / max(poly.union(catchment).area, 1.0)

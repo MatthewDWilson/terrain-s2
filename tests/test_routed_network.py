@@ -438,3 +438,50 @@ def test_stage_a_v4_onto_flat_water(tmp_path):
     from shapely.geometry import Point
     N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
     assert union_all(N[N.class_v2 != "flow path"].geometry.to_numpy()).distance(Point(1850, 685)) < 15
+
+
+def test_stage_a_v4_takes_the_ground_beside_the_extension(tmp_path):
+    """4383 (3 Dec): the land goes on 300 m past MfE's boundary before the flats; ground there to the north and south
+    drains through the new outlet and must be in the catchment (a 100 m corridor round the path had cut it out, leaving
+    a 200 m strip down the channel)."""
+    def zfun(X, Y):                                  # valley sides steeper than the fall to the sea
+        z = 4.0 - X * 0.002 + 0.02 * np.abs(Y - 500)
+        z = np.where(Y < 0, 4.0 - X * 0.002 + 10.0 + 0.03 * Y, z)
+        z = np.where(Y > 1000, 4.0 - X * 0.002 + 10.0 - 0.03 * (Y - 1000), z)
+        z = np.where(X < 0, 4.0 + 0.02 * np.abs(Y - 500) + 0.03 * X, z)
+        return np.where(X > 2100, -2.5 - 0.001 * (X - 2100), z)
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["R"]), geometry=[L([(50, 500), (2150, 500)])], crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)]))]
+    t2 = [_reach(L([(1000, 500), (1990, 500)]))]
+    t3 = [_reach(L([(2005, 500), (2095, 500)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, t3)):
+        _tile_z(tmp_path, name, x0, zfun, r, waterways=main)
+    cd = tmp_path / "catchments" / "fringe"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(x, 0, x + 1000, 1000) for x in (0, 1000, 2000)],
+                     crs=2193).to_file(cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0), log=lambda m: None)
+    c = s["catchment_area"]
+    assert c["source"] == "lidar" and c["outlet_x"] > 2080 and c.get("window_edge_km", 0) == 0, c
+    from shapely.geometry import Point
+    poly = gpd.read_file(cd / "network_a.gpkg", layer="catchment").geometry.iloc[0]
+    # beside the extension, more than 150 m beyond MfE's line and 100 m from the path, draining to the outlet (D8 runs
+    # diagonally down these slopes: ground further from the river reaches the shore first and drains to the flats)
+    for p in ((1965, 625), (1965, 375), (1985, 600)):
+        assert poly.contains(Point(*p)), p
+    assert not poly.contains(Point(2300, 500))                 # the flats beyond the outlet are not
+
+
+def test_confluence_stop():
+    """The extension stops where another river joins (most of the joining ground outside MfE's polygon), not where the
+    catchment's own channel joins outside it, and not for small additions."""
+    from terrain_s2.catchment_refine import DEFAULTS as RD
+    from terrain_s2.catchment_refine import confluence_stop
+    path = np.array([0, 1, 2, 3])
+    upa = np.array([5e6, 5.1e6, 9e6, 9.1e6])                    # +3.9 km2 at step 2
+    out = np.array([False, True, True, True])
+    assert confluence_stop(path, upa, out, RD, lambda i: 0.1) == 2
+    assert confluence_stop(path, upa, out, RD, lambda i: 0.9) is None
+    assert confluence_stop(path, np.array([5e6, 5.1e6, 5.4e6, 5.5e6]), out, RD, lambda i: 0.0) is None

@@ -2638,6 +2638,20 @@ routing reaches any cell of the path, within MfE + 150 m and the path's corridor
 A test of a flat estuary above the target level fails as 4383 did without the fixes; with them the path runs 146 m to
 the water's edge, IoU 0.93.
 
+4383 from the LiDAR (3 Dec): catchment 278.67 -> 276.35 km2 (IoU 0.964), outlet moved 998 m down the Waipapa River
+(stopped by distance), 8680 merged into it by the reconciliation; Matt: the catchment is delineated quite well and the
+network reasonable, but the 100 m corridor round the outlet path left a 200 m strip down the channel and cut out ground
+to the north and south that clearly drains through the new outlet; the catchment should be delineated from the new
+outlet with nothing excluded away from the river. Now: the window is MfE + `window_m` (1.5 km, at least the extension
++ 200 m) and the catchment every cell of it whose flow on the same routing reaches the new outlet; `window_edge_km`
+reports catchment edge on the window's edge. Without the corridor, a path run on down a shared estuary channel would
+take in other rivers, so it stops where another channel joins adding more than 20 % (`join_jump`) and at least 0.5 km2
+(`join_min_km2`) of ground lying mostly outside MfE's polygon (a channel from inside the polygon that joins outside it,
+as SH12's side channel, is the catchment's own and does not stop it). The reconciliation no longer gives unclaimed MfE
+ground back to its owner by default (it had added 629 ha back to 4383, undoing its LiDAR boundary): it is reported and
+left for the neighbour it drains to; `--unclaimed mfe` gives it back, for when every neighbour has been processed.
+Tests: ground beside the extension (fails on the corridor code), the confluence rule, unclaimed ground.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

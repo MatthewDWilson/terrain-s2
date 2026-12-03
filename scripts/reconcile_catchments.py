@@ -13,8 +13,10 @@ catchment stage A used, from the LiDAR or MfE's, and ``outlet``). Rules, the sam
    lying almost wholly on tidal flats or water is the usual case (catch_id 8680 at 4383's outlet, 3 Dec 2026).
 2. **Contested ground** (claimed by two groups after merging) goes to the group whose MfE polygon holds it, else to the
    larger group; reported per pair.
-3. **Unclaimed ground** (in an MfE polygon of these catchments, claimed by no group) stays with its MfE owner,
-   reported.
+3. **Unclaimed ground** (in an MfE polygon of these catchments, claimed by no group: the LiDAR says it drains
+   elsewhere) is reported, and left for the neighbour it drains to (pass 1 on that neighbour claims it). With
+   ``--unclaimed mfe`` (for when every neighbour has been processed) it goes back to its MfE owner. (Giving it back by
+   default undid the LiDAR boundary: 629 ha at 4383, 3 Dec.)
 
 Writes ``--out`` with layers ``catchments`` (id, merged_ids, members, area_km2, area_pass1_km2, source), ``contested``
 and ``unclaimed``, and prints a summary. With ``--write-back``, each kept group's folder gets ``catchment_final`` (the
@@ -45,7 +47,7 @@ def load(folder):
     return dict(id=cid, folder=f, mfe=mfe.geometry.union_all(), poly=poly, outlet=out, source=src)
 
 
-def reconcile(cats, tol_m=10.0):
+def reconcile(cats, tol_m=10.0, unclaimed="report"):
     """(groups, contested, unclaimed): groups as dicts with id, members, polygon, outlet, mfe; see the module."""
     from shapely.ops import unary_union
 
@@ -83,11 +85,12 @@ def reconcile(cats, tol_m=10.0):
             contested.append(dict(a=a["id"], b=b["id"], area_m2=round(x.area, 1), to_a_m2=round(to_a.area, 1),
                                   to_b_m2=round(to_b.area, 1), geometry=x))
     claimed = unary_union([g["poly"] for g in groups])
-    unclaimed = []
+    unclaimed_mode, unclaimed = unclaimed, []
     for g in groups:
         u = g["mfe"].difference(claimed)
         if not u.is_empty and u.area >= 1.0:
-            g["poly"] = unary_union([g["poly"], u])
+            if unclaimed_mode == "mfe":
+                g["poly"] = unary_union([g["poly"], u])
             unclaimed.append(dict(owner=g["id"], area_m2=round(u.area, 1), geometry=u))
     return groups, contested, unclaimed
 
@@ -97,10 +100,12 @@ def main():
     ap.add_argument("--catchments", nargs="+", required=True, help="catchment folders, after stage A (pass 1)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--write-back", action="store_true")
+    ap.add_argument("--unclaimed", choices=["report", "mfe"], default="report",
+                    help="unclaimed MfE ground: report it (default) or give it back to its MfE owner")
     a = ap.parse_args()
     import geopandas as gpd
     cats = [load(f) for f in a.catchments]
-    groups, contested, unclaimed = reconcile(cats)
+    groups, contested, unclaimed = reconcile(cats, unclaimed=a.unclaimed)
     out = Path(a.out)
     if out.exists():
         out.unlink()
@@ -119,7 +124,8 @@ def main():
         print(f"  contested {c['a']} / {c['b']}: {c['area_m2'] / 1e4:.2f} ha ({c['to_a_m2'] / 1e4:.2f} to {c['a']}, "
               f"{c['to_b_m2'] / 1e4:.2f} to {c['b']})")
     for u in unclaimed:
-        print(f"  unclaimed, kept by its MfE owner {u['owner']}: {u['area_m2'] / 1e4:.2f} ha")
+        print(f"  unclaimed (in {u['owner']}'s MfE polygon, drains elsewhere): {u['area_m2'] / 1e4:.2f} ha"
+              + (", given back to it" if a.unclaimed == "mfe" else ", left for its neighbour"))
     if a.write_back:
         for g in groups:
             f = g["keep"]["folder"] / "catchment.gpkg"

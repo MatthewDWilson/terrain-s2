@@ -31,10 +31,14 @@ def test_an_estuary_artefact_merges_into_the_catchment_draining_through_it():
         assert not ids["9000"]["poly"].contains(Point(500, 980)) and ids["4383"]["poly"].contains(Point(500, 980))
 
 
-def test_unclaimed_ground_stays_with_its_mfe_owner():
+def test_unclaimed_ground_is_reported_not_given_back():
+    """MfE ground the LiDAR says drains elsewhere is left for the neighbour's own run (4383 had 629 ha given back,
+    undoing its LiDAR boundary, 3 Dec); --unclaimed mfe gives it to its MfE owner, once every neighbour is processed."""
     a = _cat("a", box(0, 0, 1000, 1000), box(0, 0, 900, 1000), Point(900, 500))
     groups, _, unclaimed = RC.reconcile([a])
-    assert len(unclaimed) == 1 and unclaimed[0]["owner"] == "a" and groups[0]["poly"].contains(Point(950, 500))
+    assert len(unclaimed) == 1 and unclaimed[0]["owner"] == "a" and not groups[0]["poly"].contains(Point(950, 500))
+    groups, _, _ = RC.reconcile([a], unclaimed="mfe")
+    assert groups[0]["poly"].contains(Point(950, 500))
 
 
 def test_structures_layer(tmp_path):
