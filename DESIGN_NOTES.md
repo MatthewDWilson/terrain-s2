@@ -2677,6 +2677,53 @@ instead of 1.80 (IoU 0.63: MfE's polygon kept). The code was right; the tests de
 The environments also differ (workstation numpy 2.5.4, numba 0.68.0, shapely 2.2.0, scipy 1.17.1; C002IT numpy
 2.5.3, numba 0.67.0, shapely 2.1.2, scipy 1.18.1; both GDAL 3.13.3, GEOS 3.14.1): not the cause here.
 
+**The channel product (8 Dec; design §6.3, handover next step 1; branch `stage2/channel-product`).** Matt (3 Dec): the
+channel lines are blocky (least-cost paths through 1 m cells). New module `channel_product.py`, stage A step 9:
+
+- *Smoothing at output* (`smooth_lines`): each line resampled every metre and smoothed by a moving average (7 m, two
+  passes) between fixed points that never move: its ends and every point where another line's end touches it within
+  0.5 m (joins, tributaries meeting it part-way), so shared nodes stay shared. A smoothed point moves up to 0.5 m
+  freely and up to 1 m only where the 1 m DEM is no more than 0.25 m above the raw line's bed there; otherwise it is
+  pulled back towards the raw point (half, a quarter, none). Douglas-Peucker 0.1 m per piece. Applied to `channels`
+  and `mapped`; the raw lines are kept as `channels_raw` and `mapped_raw` (`reach_id`). Widths, crossings and
+  structures use the smoothed lines.
+- *Attributes from cross-sections every 5 m* (`attributes`): `bed_elevation` (median section minimum within 2 m of
+  the line) with `bed_start` / `bed_end` from a straight-line fit; `bank_height_m` (median of the lower bank top above
+  the section's bed; a bank top is where the profile, having risen 0.05 m, stops rising by 0.05 m over 3 m; a valley
+  side still rising at the section's end is no bank) and `bank_elevation` = bed + bank height; `hydroflattened` (at
+  least 3 valid sections, half of them with the surface within 0.02 m of the bed over at least 20 m); then the width
+  is the flat surface's where wider (`flat_widths`); `bed_estimate_method`; `confidence` (provisional: share of valid
+  sections x agreement of the section minima with their fit, relative to the bank height; at most 0.25 when
+  hydro-flattened). Sections are 15 m either side, or 0.75 x the width + 10 m, widened once (x 3, up to 150 m) where
+  the profile is flat to its ends or finds no bank. `xs_layer: true` writes them (`cross_sections`).
+
+Checked on SH12 (`catchments/sh12_cp`, `runs_c`), Ashley 655 (`ashley_655_cp`, `runs_c2`) and 4383 (`c4383_cp`,
+`runs_v2`, the reconciled catchment), against current `main` on the same inputs (`sh12_base`, `ashley_655_base`;
+4383 against `c4383d`): the raw network is identical (197.8, 479.4 and 1,620.8 km); smoothing shortens it 3.2-3.4 %
+(the steps of the 1 m paths); connections (line ends within 0.5 m of another line) kept: 6,013 -> 6,015, 10,704 ->
+10,709, 47,572 -> 47,614; distance from the raw line per reach (Hausdorff) median 0.78-0.85 m, 95th percentile
+1.13-1.14 m, maximum 1.32 m (the 1 m cap is against the line resampled every metre: the raw corners lie a little
+further); 2.4-4.8 % of points pulled back to stay in the bed; vertices +21 to +47 %. Crossings 66 -> 64 (SH12), 442
+-> 436 (Ashley), 386 -> 374 (4383), structures 56 -> 54, 398 -> 393, 373 -> 361: at 4383 every lost crossing had
+another within 15 m (a blocky line crossing a road twice); at SH12 and Ashley three pairs were channels running along
+a road (0-7 degrees, within 0-2 m of its centreline for 30 m and more) whose steps crossed it; none was a real
+crossing, recorded structures unchanged (4 at Ashley), needs_structure unchanged. The SH12 main culvert is found as
+before (network 0.2 m, crossing 0.9 m, p_structure 0.65). Bed found on 100 % of the length, bank on 98-100 %; bank
+height median: SH12 river 3.2, stream 2.4, drain 0.5 m; Ashley stream 0.8, drain 0.4, river 0.2 m (low: to check);
+4383 stream 2.6, river 1.7 m. Hydro-flattened: 11.0 km at 4383 (87 reaches, 9.65 km of river on the Waipapa estuary,
+flat widths 20-91 m, median 47 m), none at SH12 or Ashley. Run time: SH12 1.5 min, Ashley 2.9, 4383 23.4 (as before
+the change); peak memory 1.6 GB.
+
+Fixed on the way (first run): bank medians and bed medians over different sections put the bank below the bed on 157
+(SH12) and 123 (Ashley) sloping reaches, hence `bank_height_m`; single sections on flat ground called 12 (SH12) and
+31 (Ashley) reaches of 1-3 m hydro-flattened, hence 3 sections at least; the existing width rules gave 0 m on the
+hydro-flattened estuary (stage B and cross-sections both read a flat profile as no channel), hence `flat_widths`.
+Tests (`test_channel_product.py`, 10): a blocky path along a V channel (nearer the channel, ends and a mid-line
+junction kept, length within 3 % of the true channel's); a right-angle bend in a 1 m channel (the corner is cut onto
+the bank without the bed check); a trapezoidal channel; a 40 m hydro-flattened river (width known or not); banks on
+part of a steep reach; a valley side; a short reach on flat ground; `flat_widths`; the DEM sampler; stage A writing
+the new layers. For Matt's review in QGIS before merging.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
