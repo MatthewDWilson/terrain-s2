@@ -2652,6 +2652,20 @@ ground back to its owner by default (it had added 629 ha back to 4383, undoing i
 left for the neighbour it drains to; `--unclaimed mfe` gives it back, for when every neighbour has been processed.
 Tests: ground beside the extension (fails on the corridor code), the confluence rule, unclaimed ground.
 
+4383 + 8680 with stage A v4 (4 Dec; runs `catchments/c4383d`, `c8680d`, `reconciled_4383d.gpkg`; the folders
+without a suffix are an earlier attempt): catchment from the LiDAR 278.67 -> 282.38 km2 (change 1.3 %, IoU 0.970
+with MfE); exit where the Waipapa River leaves MfE's polygon, reference level 0.29 m, outlet moved 262 m down the
+river and stopped at open water (a flat surface below the reference level); gained 6.13 km2 that drains through the
+outlet, lost 2.42 km2 (241.96 ha unclaimed, left for its neighbour). 8680 (an MfE polygon almost wholly on the
+estuary) merged into 4383 by the reconciliation; its own LiDAR attempt was rejected by the guard (IoU 0.53), as
+expected. The final stage A rerun on the reconciled catchment (`outlet_method: reconciled`) matched pass 1 exactly.
+21 tiles; network 1,620.8 km (1,547.1 km inside the catchment): river 88.7, stream 1,314.4, drain 77.7, flow path
+140.0 km; mapped (OSM) 319.2 km in 841 pieces, 99.5 % covered, 78.4 km added; detected reaches 2,899 joined of 4,394
+tried (189.7 km added; 1,116 improbable, 216 no network near, 163 too far); 1,328.7 km pruned. Crossings 386 (361
+with a candidate, 25 needing a structure, 9 of them on flow paths); structures 373 (culvert 278, bridge 71, unknown
+24). Matt (3 Dec): "Success. It looks good." Remaining visible issue: channel lines are blocky (paths through 1 m
+cells), the next item (smoothing at output).
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
