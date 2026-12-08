@@ -28,8 +28,9 @@ only, not burned), ``narrow`` (the opening, else ``narrow_default_m``) or ``full
 deeper than ``max_cut_m`` below the DEM is not made (``too_deep``). Each structure's outcome per variant goes in
 ``conditioning.gpkg`` (``burn_<variant>``), with a routing check: on a window around the cutline, does D8 flow on the
 filled DEM, from the upstream end, reach the downstream end, within ``check_reach_m`` + half the channel width
-(``flows_<dem>``)? That is acceptance test 2 of §8.4. A structure blocked on every DEM, burned or not, usually has a
-cutline that does not follow the channel: one to review.
+(``flows_<dem>``: ``yes``; ``reversed`` when only the other way, from the downstream end to the upstream one, so the
+cutline's direction is in doubt; ``no``)? That is acceptance test 2 of §8.4. A structure blocked on every DEM, burned
+or not, usually has a cutline that does not follow the channel: one to review.
 
 Variants (``VARIANTS``): ``honest`` (codes 1, 3, 4), ``burned`` (the §8.3 defaults) and ``burned_narrow`` (narrow
 culverts burned at their opening: the open question of §8.3). Outputs, in ``<catchment>/dem/``: ``dem_raw.tif`` (the
@@ -263,6 +264,16 @@ def repair_plan(z0, T, line, width, P):
 
 # --- the routing check (§8.4, test 2) -----------------------------------------------------------------------------
 
+def flow_check(z, T, line, P, width=0.0):
+    """``yes`` if D8 flow passes from the line's start to its end (``flows_through``), ``reversed`` if only from its
+    end to its start, ``no`` if neither; None without data at the start."""
+    f = flows_through(z, T, line, P, width)
+    if f is None or f:
+        return None if f is None else "yes"
+    from shapely.geometry import LineString
+    return "reversed" if flows_through(z, T, LineString(line.coords[::-1]), P, width) else "no"
+
+
 def flows_through(z, T, line, P, width=0.0):
     """On a window around ``line``, filled (window edges and NODATA are outlets), does D8 flow from the line's start
     reach within ``check_reach_m`` + ``width / 2`` of its end? None if the window has no data at the start."""
@@ -310,6 +321,10 @@ def _write(path, a, T, crs, nodata, kind):
     with rasterio.open(path, "w", **prof) as d:
         d.write(a, 1)
         d.build_overviews([2, 4, 8, 16, 32], Resampling.average if kind == "float" else Resampling.nearest)
+
+
+def _counts(s):
+    return {str(k): int(v) for k, v in s.value_counts().items()}
 
 
 def _tier(evidence):
@@ -386,7 +401,7 @@ def run(catchment_dir, bundles, params=None, variants=None, write=True, log=prin
 
     # routing check on the raw DEM
     def check(z):
-        return [flows_through(z, T, g, P, w) if g is not None and not g.is_empty else None
+        return [flow_check(z, T, g, P, w) if g is not None and not g.is_empty else None
                 for g, w in zip(S.geometry, S.channel_width.astype(float))]
     S["flows_raw"] = check(z0)
     summary = dict(version=__version__, catchment=str(cd), tiles=tiles, params={k: (list(v) if isinstance(v, tuple)
@@ -409,27 +424,19 @@ def run(catchment_dir, bundles, params=None, variants=None, write=True, log=prin
                 S.loc[k, col], S.loc[k, wcol] = why, w
         S[f"flows_{name}"] = check(z)
         codes, counts = np.unique(m[m != MOD_NODATA], return_counts=True)
-        fl = S[f"flows_{name}"]
         summary["variants"][name] = dict(
             cells_per_code={int(c): int(n) for c, n in zip(codes, counts)},
             burn={str(k): int(v) for k, v in S[f"burn_{name}"].value_counts().items()} if opts is not None else None,
-            flows=int((fl == True).sum()), blocked=int((fl == False).sum()),  # noqa: E712
-            raised=int(np.nansum(z > z0 + 1e-6)))
+            flows=_counts(S[f"flows_{name}"]), raised=int(np.nansum(z > z0 + 1e-6)))
         log(f"{name}: {summary['variants'][name]}")
         if write:
             _write(out / f"dem_{name}.tif", np.where(np.isfinite(z), z, NODATA).astype(np.float32), T, crs, NODATA,
                    "float")
             _write(out / f"modification_{name}.tif", m, T, crs, MOD_NODATA, "int")
         del z, m
-    fl = S.flows_raw
-    summary["flows_raw"] = dict(flows=int((fl == True).sum()), blocked=int((fl == False).sum()))  # noqa: E712
+    summary["flows_raw"] = _counts(S.flows_raw)
     if write:
-        keep = [c for c in S.columns if c != "geometry"]
-        S2 = S[keep + ["geometry"]].copy()
-        for c in S2.columns:
-            if c.startswith("flows_"):
-                S2[c] = S2[c].map(lambda v: None if v is None else bool(v))
-        S2.to_file(out / "conditioning.gpkg", layer="structures", driver="GPKG")
+        S.to_file(out / "conditioning.gpkg", layer="structures", driver="GPKG")
         if len(R):
             R.to_file(out / "conditioning.gpkg", layer="repairs", driver="GPKG")
         (out / "conditioning.json").write_text(json.dumps(summary, indent=1, default=str))

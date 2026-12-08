@@ -4,14 +4,19 @@ One row per place the network crosses a road:
 
 - ``geometry``: the cutline across the barrier, upstream -> downstream: the candidate's own line, else rebuilt across the
   road (``routed_network.cutlines``; for a crossing without a candidate, across the road at the crossing, 15 m + the
-  margin either side);
+  margin either side). Its direction is the routed network's where the crossing is on a routed line or flow path (drawn
+  downstream), else from the inverts (the higher end first); ``orientation`` says which (9 Dec: on flat ground near the
+  sea the inverts differ by centimetres and reversed the SH12 culvert's cutline);
 - ``class``: ``bridge`` (candidate tier "bridge"), ``recorded`` (a council or asset structure), ``culvert`` (a candidate),
   ``unknown`` (no candidate: ``needs_structure``);
 - ``confidence``: the candidate's ``p_structure`` (a ranking, not a calibrated probability: see DESIGN_NOTES);
 - ``invert_up``, ``invert_dn``: the lowest DEM within ``invert_m`` of each end, ``invert_dn <= invert_up`` enforced;
 - ``crest_elevation``: the highest DEM along the cutline (the overtopping level); ``barrier_height`` = crest - the
   higher invert; ``barrier_length`` = the candidate's gap (``gap_m``), else the cutline's length;
-- ``channel_width``, ``channel_class``, ``upstream_area``: from the network line it is on;
+- ``channel_width_up``, ``channel_width_dn``: the width of the nearest channel line (not a flow path, width > 0) within
+  ``END_M`` of each end of the cutline; ``channel_width`` the smaller of the two (integration plan §8.3), else the
+  network line it is on (9 Dec: the piece over a road is often a flow path of width 0, as at the SH12 culvert);
+- ``channel_class``, ``upstream_area``: from the network line it is on;
 - ``opening_estimate``: null (to be set with the LISFLOOD-FP interface); ``on_stopbank``: null (stopbank layer to come;
   a culvert there is flagged, never burned);
 - ``evidence``: JSON (tier, source, recorded, p_structure, distance to the candidate); ``source_version``: the code
@@ -25,6 +30,33 @@ import json
 import numpy as np
 
 INVERT_M = 5.0
+END_M = 10.0
+
+
+def _downstream(line, p, step=2.0):
+    """The direction of ``line`` (drawn downstream) at its point nearest ``p``."""
+    d = line.project(p)
+    a, b = line.interpolate(max(d - step, 0.0)), line.interpolate(min(d + step, line.length))
+    return b.x - a.x, b.y - a.y
+
+
+def _end_widths(g, N, tree):
+    """Width of the nearest channel line (not a flow path, width > 0) within ``END_M`` of each end of ``g``."""
+    from shapely.geometry import Point
+    out = []
+    for c in (g.coords[0], g.coords[-1]):
+        q = Point(c[:2])
+        best, bd = np.nan, np.inf
+        for i in tree.query(q, predicate="dwithin", distance=END_M):
+            r = N.iloc[int(i)]
+            w = r.get("width_m", np.nan)
+            if r.get("class_v2") == "flow path" or w is None or not np.isfinite(w) or w <= 0:
+                continue
+            d = r.geometry.distance(q)
+            if d < bd:
+                best, bd = float(w), d
+        out.append(best)
+    return out
 
 
 def _id(x, y):
@@ -35,11 +67,14 @@ def structures(X, N, crossings, roads, dem_files, P, model_set=None):
     import geopandas as gpd
     from shapely.geometry import LineString
 
+    from shapely import STRtree
+
     from . import __version__ as V
     from .catchment_mode import _mosaic
     from .routed_network import cutlines
     if X is None or not len(X):
         return gpd.GeoDataFrame(geometry=[], crs=2193)
+    tree = STRtree(N.geometry.to_numpy())
     rows = []
     for _, x in X.iterrows():
         p = x.geometry
@@ -65,13 +100,25 @@ def structures(X, N, crossings, roads, dem_files, P, model_set=None):
                     if 0 <= int((T.f - q.y) // abs(T.e)) < zz.shape[0] and 0 <= int((q.x - T.c) // T.a) < zz.shape[1]]
             prof = np.asarray(prof, float)
             crest = float(np.nanmax(prof)) if np.isfinite(prof).any() else np.nan
-        if np.isfinite(inv[0]) and np.isfinite(inv[1]) and inv[1] > inv[0]:     # upstream first
+        line = N.iloc[int(x.line)] if "line" in x and int(x.line) < len(N) else None
+        (ax, ay), (bx, by) = g.coords[0][:2], g.coords[-1][:2]
+        if line is not None and str(line.get("channel_source")) in ("routed", "flow path"):
+            tx, ty = _downstream(line.geometry, p)                                # upstream first, by the network
+            orient = "network"
+            flip = (bx - ax) * tx + (by - ay) * ty < 0
+        else:
+            orient = "inverts"
+            flip = bool(np.isfinite(inv[0]) and np.isfinite(inv[1]) and inv[1] > inv[0])
+        if flip:
             g = LineString(g.coords[::-1])
             inv = inv[::-1]
         up, dn = inv
         if np.isfinite(up) and np.isfinite(dn):
             dn = min(dn, up)
-        line = N.iloc[int(x.line)] if "line" in x and int(x.line) < len(N) else None
+        w_up, w_dn = _end_widths(g, N, tree)
+        w_line = None if line is None or "width_m" not in line or line.width_m != line.width_m else float(line.width_m)
+        w_ends = [w for w in (w_up, w_dn) if np.isfinite(w)]
+        width = min(w_ends) if w_ends else w_line
         tier = str(cand.tier.iloc[0]) if cand is not None and "tier" in cand else None
         cls = ("unknown" if cand is None else "bridge" if tier == "bridge" else
                "recorded" if tier == "recorded" else "culvert")
@@ -88,8 +135,9 @@ def structures(X, N, crossings, roads, dem_files, P, model_set=None):
                          crest_elevation=round(crest, 3) if np.isfinite(crest) else None,
                          barrier_height=round(crest - hi, 3) if np.isfinite(crest) and np.isfinite(hi) else None,
                          barrier_length=round(gap, 1),
-                         channel_width=None if line is None or "width_m" not in line or line.width_m != line.width_m
-                         else round(float(line.width_m), 2),
+                         channel_width=None if width is None else round(width, 2),
+                         channel_width_up=round(w_up, 2) if np.isfinite(w_up) else None,
+                         channel_width_dn=round(w_dn, 2) if np.isfinite(w_dn) else None, orientation=orient,
                          channel_class=None if line is None else line.get("class_v2"),
                          upstream_area=None if line is None or "upa_m2" not in line or line.upa_m2 != line.upa_m2
                          else float(line.upa_m2),

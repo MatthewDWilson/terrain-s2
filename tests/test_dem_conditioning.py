@@ -83,6 +83,18 @@ def test_culvert_burned_passes_flow_and_never_raises(scene):
     assert D.flows_through(z, T, row.geometry, P) is True
 
 
+def test_flow_check_reversed(scene):
+    """A burned culvert whose cutline runs downstream -> upstream passes only in reverse."""
+    z0, T = scene.z, scene.transform
+    row = _row(_culvert(scene))
+    plan, _, _ = D.culvert_plan(z0, T, row, dict(D.DEFAULTS, burn_min_width_m=0.0), "none")
+    z, m = z0.copy(), np.zeros(z0.shape, np.uint8)
+    D._lower(z, m, *plan, 2)
+    assert D.flow_check(z, T, row.geometry, D.DEFAULTS, 2.0) == "yes"
+    assert D.flow_check(z, T, LineString(row.geometry.coords[::-1]), D.DEFAULTS, 2.0) == "reversed"
+    assert D.flow_check(z0, T, row.geometry, D.DEFAULTS, 2.0) == "no"
+
+
 def test_culvert_eligibility(scene):
     P = dict(D.DEFAULTS, burn_min_width_m=0.0)
     assert D.eligible(_row(_culvert(scene, tier="low")), P) == "below_tier"
@@ -142,15 +154,15 @@ def test_run_end_to_end(scene, tmp_path):
                          geometry=[_line(scene, 700, 450), _line(scene, 250, 220), _line(scene, 170, 130)], crs=2193)
     C.to_file(net, layer="channels")
     s = D.run(cd, bundles, params=dict(clip_buffer_m=None), log=lambda *a: None)
-    assert s["flows_raw"] == dict(flows=0, blocked=1)
+    assert s["flows_raw"] == {"no": 1}
     v = s["variants"]
     assert v["honest"]["raised"] == 0 and v["burned"]["raised"] == 0 and v["burned_narrow"]["raised"] == 0
     assert 2 not in v["honest"]["cells_per_code"]
-    assert v["burned"]["burn"] == {"structure_only": 1} and v["burned"]["blocked"] == 1
-    assert v["burned_narrow"]["burn"] == {"narrow": 1} and v["burned_narrow"]["flows"] == 1
+    assert v["burned"]["burn"] == {"structure_only": 1} and v["burned"]["flows"] == {"no": 1}
+    assert v["burned_narrow"]["burn"] == {"narrow": 1} and v["burned_narrow"]["flows"] == {"yes": 1}
     assert s["repairs"] == {"repaired": 1, "too_deep": 1}                     # the mound is 2.2 m
     out = cd / "dem"
     with rasterio.open(out / "dem_honest.tif") as a, rasterio.open(out / "dem_raw.tif") as b:
         assert a.read(1).shape == b.read(1).shape
     got = gpd.read_file(out / "conditioning.gpkg", layer="structures")
-    assert got.burn_burned_narrow.tolist() == ["narrow"] and got.flows_burned_narrow.tolist() == [True]
+    assert got.burn_burned_narrow.tolist() == ["narrow"] and got.flows_burned_narrow.tolist() == ["yes"]

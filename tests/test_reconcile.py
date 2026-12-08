@@ -67,6 +67,16 @@ def test_structures_layer(tmp_path):
     assert abs(c.geometry.coords[0][0] - 60) < 1 and len(c.id) == 16 and "network_v2" in c.source_version
     u = S[S["class"] == "unknown"].iloc[0]
     assert u.needs_structure and u.confidence is None or np.isnan(u.confidence)
+    assert c.orientation == "inverts" and c.channel_width_up == 2.0 and c.channel_width_dn == 2.0
+    # a routed line drawn south -> north orients the cutline its way; the piece over the road (a flow path of width 0)
+    # does not set the width: the channel lines at the cutline's ends do (the smaller)
+    N2 = gpd.GeoDataFrame(dict(class_v2=["stream", "flow path", "stream"], channel_source=["routed", "flow path", "routed"],
+                               width_m=[3.0, 0.0, 5.0], upa_m2=[5e4, 5e4, 5e4]),
+                          geometry=[L([(60, 20), (60, 90)]), L([(60, 90), (60, 110)]), L([(60, 110), (60, 180)])], crs=2193)
+    Xc2 = RN.network_crossings(N2, roads, cand.iloc[[0]], RN.DEFAULTS)
+    c2 = structures(Xc2, N2, cand.iloc[[0]], roads, [tmp_path / "dem.tif"], RN.DEFAULTS).iloc[0]
+    assert c2.orientation == "network" and c2.geometry.coords[0][1] < c2.geometry.coords[-1][1]
+    assert c2.channel_width == 3.0 and {c2.channel_width_up, c2.channel_width_dn} == {3.0, 5.0}
 
 
 def test_trace_down():
