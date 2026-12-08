@@ -23,8 +23,11 @@ ends or finds no bank):
   the next ``bank_run_m``; a side that never rises, or is still rising at the section's end (a valley side), has no
   bank.
 - ``hydroflattened``: LINZ flattens rivers 30 m wide and more; a section is flat where the surface round the bed stays
-  within ``hf_flat_m`` of it over at least ``hf_min_width_m``; the reach is hydro-flattened when at least ``hf_share``
-  of its valid sections are. Then ``bed_elevation`` is the water surface at capture, not the bed.
+  within ``hf_flat_m`` of it over at least ``hf_min_width_m``; the reach is hydro-flattened when it has at least
+  ``hf_min_sections`` valid sections (single sections on flat ground called 1-3 m reaches flat at SH12 and Ashley)
+  and at least ``hf_share`` of them are. Then ``bed_elevation`` is the water surface at capture, not the bed, and the
+  width becomes the flat surface's where that is wider (``flat_widths``: the width rules read a flat profile as no
+  channel and gave 0 m on 4383's estuary reaches).
 - ``bed_estimate_method``: ``cross-section minimum``, ``water surface (hydro-flattened)`` or ``none``.
 - ``confidence`` (0-1, provisional): of the bed and bank estimates: the share of valid sections x the agreement of the
   section minima with their fitted line (1 - their median absolute departure / the bank height, at least 0.2 m; 0.5
@@ -43,7 +46,8 @@ import numpy as np
 DEFAULTS = dict(smooth=True, smooth_window_m=7.0, smooth_passes=2, smooth_free_m=0.5, smooth_max_shift_m=1.0,
                 smooth_rise_m=0.25, smooth_simplify_m=0.1, smooth_node_m=0.5,
                 attr_step_m=5.0, attr_half_m=15.0, attr_half_max_m=150.0, attr_bed_m=2.0, bank_rise_m=0.05,
-                bank_run_m=3.0, hf_flat_m=0.02, hf_min_width_m=20.0, hf_share=0.5, hf_confidence=0.25,
+                bank_run_m=3.0, hf_flat_m=0.02, hf_min_width_m=20.0, hf_share=0.5, hf_min_sections=3,
+                hf_confidence=0.25,
                 xs_layer=False)
 METHODS = ("cross-section minimum", "water surface (hydro-flattened)", "none")
 
@@ -323,7 +327,7 @@ def attributes(geoms, widths, sample, P, sections_out=None):
         if not valid.any():
             continue
         bv, kv, tv, fv = bed[valid], bank[valid], t[valid], flat[valid]
-        hf = (fv >= P["hf_min_width_m"]).mean() >= P["hf_share"]
+        hf = len(fv) >= P["hf_min_sections"] and (fv >= P["hf_min_width_m"]).mean() >= P["hf_share"]
         out["hydroflattened"][i] = bool(hf)
         if (fv >= P["hf_min_width_m"]).any():
             out["flat_width_m"][i] = float(np.median(fv[fv >= P["hf_min_width_m"]]))
@@ -348,3 +352,17 @@ def attributes(geoms, widths, sample, P, sections_out=None):
         out["confidence"][i] = round(conf, 3)
         out["bed_estimate_method"][i] = METHODS[1] if hf else METHODS[0]
     return out
+
+
+def flat_widths(width, source, hydroflattened, flat_width):
+    """(width, source) with the flat water surface's width on hydro-flattened reaches where the width found otherwise
+    is narrower or missing (``width_source`` ``flat water surface``); the flat width is a lower bound where the surface
+    runs to the sections' ends."""
+    width = np.asarray(width, float).copy()
+    source = np.asarray(source, object).copy()
+    fw = np.asarray(flat_width, float)
+    with np.errstate(invalid="ignore"):
+        use = np.asarray(hydroflattened, bool) & np.isfinite(fw) & ~(width >= fw)
+    width[use] = fw[use]
+    source[use] = "flat water surface"
+    return width, source

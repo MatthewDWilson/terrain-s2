@@ -90,6 +90,21 @@ def test_attributes_of_a_hydroflattened_river():
         assert a["bed_elevation"][0] == pytest.approx(5.0) and a["confidence"][0] <= 0.25
 
 
+def test_a_short_reach_on_flat_ground_is_not_hydroflattened():
+    """One section on a flat paddock called 1-3 m reaches hydro-flattened at SH12 and Ashley (8 Dec)."""
+    flat = _sampler(lambda x, y: np.full(np.shape(x), 3.0))
+    a = CP.attributes([L([(0, 0), (3, 0)]), L([(0, 50), (40, 50)])], [np.nan, np.nan], flat, dict(CP.DEFAULTS))
+    assert a["xs_n"][0] == 1 and not a["hydroflattened"][0]
+    assert a["xs_n"][1] == 8 and a["hydroflattened"][1]
+
+
+def test_flat_widths_replace_narrower_widths_on_hydroflattened_reaches():
+    w, s = CP.flat_widths([0.0, np.nan, 50.0, 3.0], ["stage B", None, "stage B", "cross-sections"],
+                          [True, True, True, False], [40.0, 30.0, 40.0, 25.0])
+    assert list(w) == [40.0, 30.0, 50.0, 3.0]
+    assert list(s) == ["flat water surface", "flat water surface", "stage B", "cross-sections"]
+
+
 def test_bank_is_never_below_the_bed_on_a_sloping_reach():
     """Banks only on the lower half of a steep reach (a V valley above): medians of banks and of beds over different
     sections would put the bank below the bed (as on 157 of SH12's reaches, 8 Dec)."""

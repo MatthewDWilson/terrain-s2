@@ -1370,6 +1370,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     if len(N):
         for k_, v_ in CP.attributes(list(N.geometry), N.width_m.to_numpy(float), sampler, P, xs_rows).items():
             N[k_] = v_
+        N["width_m"], N["width_source"] = CP.flat_widths(N.width_m, N.width_source, N.hydroflattened, N.flat_width_m)
     X = network_crossings(N, roads, cross, P)
     from .structures_layer import structures
     ST = structures(X, N, cross, roads, dem_files, P, model_set=P.get("model_set_name"))
