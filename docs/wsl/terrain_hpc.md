@@ -177,13 +177,13 @@ The workstation runs Windows OpenSSH, so work can be driven from another machine
 `wsl -d terrain -- ...`). Two things differ from a console session: Windows OpenSSH ends a session's processes when
 it disconnects, and WSL stops a distro when no `wsl.exe` is attached to it, so a detached batch started over SSH
 dies with the connection; and the logon task that attaches the data disk does not run. The scripts in
-`docs/wsl/remote/` handle both (copy them to `%USERPROFILE%	errain_remote\`; an administrator's SSH session is
+`docs/wsl/remote/` handle both (copy them to `%USERPROFILE%\terrain_remote\`; an administrator's SSH session is
 elevated, which `wsl --mount` needs):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_up.ps1      # disk + keep-alive
-powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_status.ps1  # one look
-powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_down.ps1    # hand back
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\terrain_remote\terrain_up.ps1      # disk + keep-alive
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\terrain_remote\terrain_status.ps1  # one look
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\terrain_remote\terrain_down.ps1    # hand back
 ```
 
 `terrain_up` attaches the disk if needed and starts a keep-alive (`wsl.exe -d terrain --exec sleep infinity`)
