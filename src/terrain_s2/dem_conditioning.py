@@ -35,7 +35,9 @@ or not, usually has a cutline that does not follow the channel: one to review.
 Variants (``VARIANTS``): ``honest`` (codes 1, 3, 4), ``burned`` (the §8.3 defaults) and ``burned_narrow`` (narrow
 culverts burned at their opening: the open question of §8.3). Outputs, in ``<catchment>/dem/``: ``dem_raw.tif`` (the
 mosaic), ``dem_<variant>.tif``, ``modification_<variant>.tif`` (uint8 codes; 255 NODATA), ``conditioning.gpkg``
-(``structures``, ``repairs``) and ``conditioning.json`` (parameters, counts per code and outcome, version).
+(``structures``, with ``end_offset_m``: the larger distance from a cutline end to the nearest channel line, so burns
+off the channel can be found; ``repairs``) and ``conditioning.json`` (parameters, counts per code and outcome,
+version).
 """
 from __future__ import annotations
 
@@ -404,6 +406,16 @@ def run(catchment_dir, bundles, params=None, variants=None, write=True, log=prin
         return [flow_check(z, T, g, P, w) if g is not None and not g.is_empty else None
                 for g, w in zip(S.geometry, S.channel_width.astype(float))]
     S["flows_raw"] = check(z0)
+    # how far the cutline's ends are from the network's channel lines: a burn far from them is not on the channel
+    chans = C[C.class_v2 != "flow path"] if "class_v2" in C else C
+    ct = shapely.STRtree(chans.geometry.to_numpy()) if len(chans) else None
+
+    def end_offset(g):
+        if ct is None or g is None or g.is_empty:
+            return np.nan
+        ends = shapely.points([g.coords[0][:2], g.coords[-1][:2]])
+        return round(float(max(chans.geometry.iloc[int(ct.nearest(q))].distance(q) for q in ends)), 1)
+    S["end_offset_m"] = [end_offset(g) for g in S.geometry]
     summary = dict(version=__version__, catchment=str(cd), tiles=tiles, params={k: (list(v) if isinstance(v, tuple)
                    else v) for k, v in P.items()}, shape=list(z0.shape), transform=list(T)[:6],
                    bridges={str(k): int(v) for k, v in S.bridge.value_counts().items()},

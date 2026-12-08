@@ -150,8 +150,9 @@ def test_run_end_to_end(scene, tmp_path):
     S["on_stopbank"] = S.on_stopbank.astype(object)
     S.to_file(net, layer="structures")
     gpd.GeoDataFrame(geometry=[ext.buffer(-50)], crs=2193).to_file(net, layer="catchment")
-    C = gpd.GeoDataFrame(dict(channel_source=["routed", "join", "join"], width_m=[2.0, np.nan, np.nan]),
-                         geometry=[_line(scene, 700, 450), _line(scene, 250, 220), _line(scene, 170, 130)], crs=2193)
+    C = gpd.GeoDataFrame(dict(channel_source=["routed", "routed", "join", "join"], width_m=[2.0, 2.0, np.nan, np.nan]),
+                         geometry=[_line(scene, 700, 440), _line(scene, 375, 260), _line(scene, 250, 220),
+                                   _line(scene, 170, 130)], crs=2193)
     C.to_file(net, layer="channels")
     s = D.run(cd, bundles, params=dict(clip_buffer_m=None), log=lambda *a: None)
     assert s["flows_raw"] == {"no": 1}
@@ -166,3 +167,4 @@ def test_run_end_to_end(scene, tmp_path):
         assert a.read(1).shape == b.read(1).shape
     got = gpd.read_file(out / "conditioning.gpkg", layer="structures")
     assert got.burn_burned_narrow.tolist() == ["narrow"] and got.flows_burned_narrow.tolist() == ["yes"]
+    assert got.end_offset_m.iloc[0] < 5.0                                     # the cutline is on the stream
