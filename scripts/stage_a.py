@@ -61,7 +61,7 @@ def main():
         s = RN.run_catchment(cd, a.runs, a.bundles or data / "tiles", params=params, trace_points=pts)
         keys = ("catchment_area", "evidence", "outlet", "offsets", "mapped", "detected", "pruned_km", "network_km",
                 "network_km_in_catchment", "structures",
-                "class_km", "class_sources", "strahler_km", "crossings", "trace")
+                "class_km", "class_sources", "strahler_km", "crossings", "smoothing", "attributes", "trace")
     print("\n" + "\n".join(f"{k}: {s.get(k)}" for k in keys))
     print(f"\n-> {cd / 'network_a.gpkg'}\n-> {cd / 'stage_a.json'}")
 
