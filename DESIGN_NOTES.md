@@ -2724,6 +2724,54 @@ the bank without the bed check); a trapezoidal channel; a 40 m hydro-flattened r
 part of a steep reach; a valley side; a short reach on flat ground; `flat_widths`; the DEM sampler; stage A writing
 the new layers. For Matt's review in QGIS before merging.
 
+**Matt's review of the channel product; the chain written out; production-set reruns** (9 Dec). Matt (QGIS, SH12,
+4383, Ashley 655):
+- the smoothing is good, but the lines still miss the centreline;
+- short two-node fragments joined at one end only;
+- the same channel twice, a short way apart;
+- 4383's routed DEM and catchment cut off on the north side of the channel at the lower end;
+- widths reasonable upstream, but about 3x too narrow at the outlet and estuary, and about 10x at Ashley's lower
+  reach (6 m at fid 3932);
+- some streams should be rivers and some drains or flow paths;
+- a 0.2 m bank height on Ashley's river reaches is unlikely;
+- the crossings and culverts look in good shape (the original aim: a better DEM for hydraulic modelling, with the
+  missed culverts corrected).
+
+Matt: without a clean network with reasonable attributes, what is generated may need rethinking. Before further
+decisions he asked for the processing chain written out: `docs/channel_network_v2_chain.md` (flow diagrams, each
+step's logic and settings, where each attribute comes from, what is learned and what hand-set, and the review's
+problems traced to the steps, with figures).
+
+The causes, as measured with `~/terrain/diag_net.py`:
+- **Fragments:** 95 % of the short two-vertex pieces with a free end are stage B reaches added whole by stage A's
+  detected-channel step (median 2 m).
+- **Duplicates:** stage A adds mapped lines and detected reaches by a 6 m distance test, and nothing says "same
+  channel". Detected + routed pairs are the largest share at 4383 (100 pairs, 3.7 km); OSM + OSM and council + OSM
+  pairs also occur.
+- **Widths:** cannot exceed what the channel mask sees (top-hats at 11 and 21 m, the U-Net), or 30 m in stage A's
+  cross-sections; river widths reach at most 22 m on all three sites. No check against catchment size; Chang et al.
+  2024 (WRR, doi:10.1029/2023WR036733), on width from catchment predictors, was added by Matt as a lead.
+- **River class:** only from OSM; the default class with evidence is `stream`.
+- **Presence model:** at 0.0072 it lets almost everything through.
+- **4383:** likely the single-outlet catchment, which leaves out flats draining straight to open water. To be
+  confirmed on `catchment_lidar` and the reconciliation's `unclaimed` layer.
+- **Not produced yet:** the conditioned and burned 1 m DEMs (design §6.1).
+
+Matt asked why SH12 and Ashley were on older stage C runs:
+- `network_v2` (23 Nov) is `c_proto`'s stage C with the retrained scorer, so `runs_c2` (28 and 30 Oct) was not rerun.
+- The 8 Dec SH12 runs (`sh12_base`, `sh12_cp`) read `runs_c` (23 Oct, before `river_mask: physics`) by mistake; the
+  reviewed SH12 runs since 28 Oct read `runs_c2`.
+- Both sites were rerun with `network_v2` through C, B and A into `runs_v2` (15 tiles, 12 min) and
+  `catchments/sh12_v2cp`, `ashley_655_v2cp`:
+  - SH12: 196.5 km; 84 crossings, 67 structures; the main culvert crossed 0.9 m from it (p 0.67). `sh12_v4`: 198.4
+    km, 86, 69.
+  - Ashley 655: 463.2 km and the same 436 crossings as on 8 Dec.
+  - The problems are the same: SH12 576 fragments and 35 duplicate pairs; Ashley 548 and 74.
+
+Decisions (Matt):
+- no clean-up of `terrain_data` until the method is finalised;
+- in production, finished catchments will move in the background to a network drive with ~10 TB spare.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
