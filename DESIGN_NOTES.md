@@ -2751,7 +2751,9 @@ The causes, as measured with `~/terrain/diag_net.py`:
 - **Widths:** cannot exceed what the channel mask sees (top-hats at 11 and 21 m, the U-Net), or 30 m in stage A's
   cross-sections; river widths reach at most 22 m on all three sites. No check against catchment size; Chang et al.
   2024 (WRR, doi:10.1029/2023WR036733), on width from catchment predictors, was added by Matt as a lead.
-- **River class:** only from OSM; the default class with evidence is `stream`.
+- **River class:** only from OSM. **Stream or drain:** almost entirely stage C's hand-set prior (C11) through the
+  stage B vote, which favours stream (SH12 91.1 km stream / 1.8 km drain from that vote; Ashley 203.4 / 38.4). The
+  default `stream` covers under 1 km per site (corrected after first blaming the default).
 - **Presence model:** at 0.0072 it lets almost everything through.
 - **4383:** likely the single-outlet catchment, which leaves out flats draining straight to open water. To be
   confirmed on `catchment_lidar` and the reconciliation's `unclaimed` layer.

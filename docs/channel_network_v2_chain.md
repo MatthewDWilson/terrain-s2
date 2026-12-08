@@ -407,7 +407,7 @@ Step 3 of stage A then uses that polygon unchanged.
 |---|---|---|
 | geometry | A7 / A9 / A10, then A12 | 1 m least-cost path (routed or mapped) or stage C skeleton (detected), smoothed |
 | `channel_source` | A8–A10 | routed, flow path, osm, council, detected, join |
-| `class_v2`, `class_source` | A8, A11 | OSM tag or area > stage B class (C11's hand-set prior) > default `stream`; then downstream rule |
+| `class_v2`, `class_source` | A8, A11 | OSM tag or area > stage B class (C11's hand-set prior) > default `stream` (rare); then downstream rule |
 | `upa_m2`, `strahler` | A5, A12 | routing on the 5 m DEM |
 | `evidence_share` | A6 | share of the routed segment with evidence within 6 m |
 | `width_m`, `depth_m`, `width_source` | A12 | stage B reach width (C9: twice the distance to the mask edge), else 1 m cross-sections (±15 m), else the flat water surface |
@@ -524,7 +524,12 @@ gravel extent for the active bed.
   downstream, so every reach below a river is a river.
 - **Stream or drain.** Elsewhere, an evidence-backed piece is a `stream` unless a vote says drain. The vote comes
   from an OSM drain or canal tag, or from the stage B class, and that class is stage C's hand-set sinuosity prior
-  (C11). The default `stream` is why plains drains and flow paths often come out as streams.
+  (C11). The default `stream` itself is rare (0.9 km at SH12, 0.6 km at Ashley): the stage B vote decides almost
+  every class, and it is biased towards stream. At SH12 it gives 91.1 km stream against 1.8 km drain; at Ashley
+  203.4 km against 38.4 km. Detected reaches added in A10 take the same class. C11's prior rises with bends and
+  width and falls with straightness and road frontage, and the graph smoothing pulls a reach that drains feed
+  towards stream. That is why plains drains and flow paths often come out as streams. (Corrected 9 Dec: this
+  section first blamed the default.)
 - **Presence model.** It ranks reaches, but with the threshold at 0.0072 it removes almost nothing (A1).
 - **Bank height.** The bank is the first point either side where the profile stops rising (A12). In a braided bed,
   that point is the edge of a bar or a low-flow channel, not the bed's bank: hence the 0.2 m median bank height of
