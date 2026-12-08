@@ -171,6 +171,28 @@ Windows the data disk is at `\\wsl.localhost\terrain\mnt\wsl\terrain_data` (the 
 Explorer); `net use T: <that path> /persistent:yes` gives it a letter while the distro runs. Never attach the data
 VHDX in Windows while WSL uses it.
 
+## 6. Working remotely (SSH, nobody logged on)
+
+The workstation runs Windows OpenSSH, so work can be driven from another machine (`ssh <user>@<workstation>`, then
+`wsl -d terrain -- ...`). Two things differ from a console session: Windows OpenSSH ends a session's processes when
+it disconnects, and WSL stops a distro when no `wsl.exe` is attached to it, so a detached batch started over SSH
+dies with the connection; and the logon task that attaches the data disk does not run. The scripts in
+`docs/wsl/remote/` handle both (copy them to `%USERPROFILE%	errain_remote\`; an administrator's SSH session is
+elevated, which `wsl --mount` needs):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_up.ps1      # disk + keep-alive
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_status.ps1  # one look
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%	errain_remote	errain_down.ps1    # hand back
+```
+
+`terrain_up` attaches the disk if needed and starts a keep-alive (`wsl.exe -d terrain --exec sleep infinity`)
+through WMI, outside the SSH session, so the distro and its batches outlive the connection (checked 8 Dec 2026: a
+detached job ran on after its session closed; without the keep-alive it died within two minutes). It does not
+survive a Windows restart, by design: the machine is shared. `terrain_down` stops the batch and the pipeline
+(finished work is kept; `start` / `pipeline` resume), ends the keep-alive and shuts WSL down (`-NoStop` keeps WSL
+running). Run it before handing the machine to someone else, or simply `wsl --shutdown`.
+
 ## Notes
 
 - Untested on the target machine: the script passes `bash -n` and ShellCheck, but not every step could run in the
