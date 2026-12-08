@@ -27,7 +27,9 @@ when it is at least ``burn_min_width_m`` (an open channel); below that, ``below_
 only, not burned), ``narrow`` (the opening, else ``narrow_default_m``) or ``full`` (the channel width). A burn cutting
 deeper than ``max_cut_m`` below the DEM is not made (``too_deep``). Each structure's outcome per variant goes in
 ``conditioning.gpkg`` (``burn_<variant>``), with a routing check: on a window around the cutline, does D8 flow on the
-filled DEM, from the upstream end, reach the downstream end (``flows_<dem>``)? That is acceptance test 2 of §8.4.
+filled DEM, from the upstream end, reach the downstream end, within ``check_reach_m`` + half the channel width
+(``flows_<dem>``)? That is acceptance test 2 of §8.4. A structure blocked on every DEM, burned or not, usually has a
+cutline that does not follow the channel: one to review.
 
 Variants (``VARIANTS``): ``honest`` (codes 1, 3, 4), ``burned`` (the §8.3 defaults) and ``burned_narrow`` (narrow
 culverts burned at their opening: the open question of §8.3). Outputs, in ``<catchment>/dem/``: ``dem_raw.tif`` (the
@@ -62,7 +64,8 @@ DEFAULTS = dict(
     end_radius_m=2.0,            # a repair's end bed: the lowest DEM within this distance of the end
     clip_buffer_m=200.0,         # around the catchment; None: the whole bounding box
     check_window_m=60.0,         # routing check: window around the cutline
-    check_reach_m=3.0,           # flow reaches the downstream end when it passes within this distance
+    check_reach_m=5.0,           # flow reaches the downstream end within this + half the channel width (the
+                                 # inverts are the lowest DEM within 5 m of each end)
 )
 VARIANTS = {"honest": None, "burned": {}, "burned_narrow": {"below_min": "narrow"}}
 
@@ -112,7 +115,9 @@ def corridor(line, width, T, shape):
     half = max(float(width), 0.0) / 2.0
     shp = [(line, 1)]
     if half > 0.5:
-        shp.append((line.buffer(half, cap_style="flat"), 1))
+        poly = line.buffer(half, cap_style="flat")
+        if not poly.is_empty:
+            shp.append((poly, 1))
     m = rasterize(shp, out_shape=shape, transform=T, fill=0, all_touched=True, dtype="uint8") > 0
     rr, cc = np.nonzero(m)
     if not len(rr):
@@ -258,9 +263,9 @@ def repair_plan(z0, T, line, width, P):
 
 # --- the routing check (§8.4, test 2) -----------------------------------------------------------------------------
 
-def flows_through(z, T, line, P):
+def flows_through(z, T, line, P, width=0.0):
     """On a window around ``line``, filled (window edges and NODATA are outlets), does D8 flow from the line's start
-    reach within ``check_reach_m`` of its end? None if the window has no data at the start."""
+    reach within ``check_reach_m`` + ``width / 2`` of its end? None if the window has no data at the start."""
     import pyflwdir
     from . import hydro
     b = line.bounds
@@ -282,9 +287,10 @@ def flows_through(z, T, line, P):
     ncol = w.shape[1]
     i = ra * ncol + ca
     xb, yb = (bx - T.c) / T.a - c0 - 0.5, (T.f - by) / -T.e - r0 - 0.5
+    reach = P["check_reach_m"] + (width / 2.0 if np.isfinite(width) else 0.0)
     for _ in range(int(4 * line.length + 4 * pad)):
         r, c = divmod(i, ncol)
-        if np.hypot(c - xb, r - yb) <= P["check_reach_m"]:
+        if np.hypot(c - xb, r - yb) <= reach:
             return True
         j = int(ds[i])
         if j == i or j < 0:
@@ -379,7 +385,10 @@ def run(catchment_dir, bundles, params=None, variants=None, write=True, log=prin
     R = gpd.GeoDataFrame(rep, geometry="geometry", crs=2193) if rep else gpd.GeoDataFrame(geometry=[], crs=2193)
 
     # routing check on the raw DEM
-    S["flows_raw"] = [flows_through(z0, T, g, P) if g is not None and not g.is_empty else None for g in S.geometry]
+    def check(z):
+        return [flows_through(z, T, g, P, w) if g is not None and not g.is_empty else None
+                for g, w in zip(S.geometry, S.channel_width.astype(float))]
+    S["flows_raw"] = check(z0)
     summary = dict(version=__version__, catchment=str(cd), tiles=tiles, params={k: (list(v) if isinstance(v, tuple)
                    else v) for k, v in P.items()}, shape=list(z0.shape), transform=list(T)[:6],
                    bridges={str(k): int(v) for k, v in S.bridge.value_counts().items()},
@@ -398,8 +407,7 @@ def run(catchment_dir, bundles, params=None, variants=None, write=True, log=prin
                     n = _lower(z, m, *plan, 2)
                     why = why if n else "no_change"
                 S.loc[k, col], S.loc[k, wcol] = why, w
-        S[f"flows_{name}"] = [flows_through(z, T, g, P) if g is not None and not g.is_empty else None
-                              for g in S.geometry]
+        S[f"flows_{name}"] = check(z)
         codes, counts = np.unique(m[m != MOD_NODATA], return_counts=True)
         fl = S[f"flows_{name}"]
         summary["variants"][name] = dict(
