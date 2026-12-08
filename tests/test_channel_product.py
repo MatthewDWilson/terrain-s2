@@ -90,6 +90,19 @@ def test_attributes_of_a_hydroflattened_river():
         assert a["bed_elevation"][0] == pytest.approx(5.0) and a["confidence"][0] <= 0.25
 
 
+def test_bank_is_never_below_the_bed_on_a_sloping_reach():
+    """Banks only on the lower half of a steep reach (a V valley above): medians of banks and of beds over different
+    sections would put the bank below the bed (as on 157 of SH12's reaches, 8 Dec)."""
+    def zf(x, y):
+        bed = 10.0 - 0.01 * x
+        v = bed + 0.2 * np.abs(y)                                 # upper half: a valley side, no bank top
+        t = bed + np.clip(np.abs(y) - 2.0, 0.0, 1.0)              # lower half: 1 m banks, a floodplain beyond
+        return np.where(x < 200, v, t)
+    a = CP.attributes([L([(0, 0), (400, 0)])], [np.nan], _sampler(zf), dict(CP.DEFAULTS))
+    assert a["bank_height_m"][0] == pytest.approx(1.0, abs=0.05)
+    assert a["bank_elevation"][0] == pytest.approx(a["bed_elevation"][0] + 1.0, abs=0.05)
+
+
 def test_a_valley_side_is_not_a_bank():
     zf = lambda x, y: 10.0 + 0.2 * np.abs(y)                     # a V valley, still rising at the sections' ends
     a = CP.attributes([L([(0, 0), (100, 0)])], [np.nan], _sampler(zf), dict(CP.DEFAULTS))

@@ -17,9 +17,11 @@ ends or finds no bank):
 
 - ``bed_elevation``: median of the section minima within ``attr_bed_m`` of the line; ``bed_start``, ``bed_end``: a
   straight-line fit of those minima along the line, at its two ends (in the line's drawn direction).
-- ``bank_elevation``: median of the lower bank top (the overtopping level). On each side the bank top is where the
-  profile, having risen ``bank_rise_m`` above the bed, stops rising by ``bank_rise_m`` over the next ``bank_run_m``;
-  a side that never rises, or is still rising at the section's end (a valley side), has no bank.
+- ``bank_height_m``: median, over the sections with a bank, of the lower bank top (the overtopping level) above that
+  section's bed; ``bank_elevation`` = ``bed_elevation`` + ``bank_height_m`` (so never below the bed). On each side
+  the bank top is where the profile, having risen ``bank_rise_m`` above the bed, stops rising by ``bank_rise_m`` over
+  the next ``bank_run_m``; a side that never rises, or is still rising at the section's end (a valley side), has no
+  bank.
 - ``hydroflattened``: LINZ flattens rivers 30 m wide and more; a section is flat where the surface round the bed stays
   within ``hf_flat_m`` of it over at least ``hf_min_width_m``; the reach is hydro-flattened when at least ``hf_share``
   of its valid sections are. Then ``bed_elevation`` is the water surface at capture, not the bed.
@@ -271,7 +273,7 @@ def attributes(geoms, widths, sample, P, sections_out=None):
     lines = _lines(geoms)
     n = len(lines)
     out = dict(bed_elevation=np.full(n, np.nan), bed_start=np.full(n, np.nan), bed_end=np.full(n, np.nan),
-               bank_elevation=np.full(n, np.nan), hydroflattened=np.zeros(n, bool), flat_width_m=np.full(n, np.nan),
+               bank_elevation=np.full(n, np.nan), bank_height_m=np.full(n, np.nan), hydroflattened=np.zeros(n, bool), flat_width_m=np.full(n, np.nan),
                bed_estimate_method=np.array(["none"] * n, object), confidence=np.zeros(n), xs_n=np.zeros(n, int),
                xs_valid=np.zeros(n))
     widths = np.asarray(widths, float) if widths is not None else np.full(n, np.nan)
@@ -333,11 +335,12 @@ def attributes(geoms, widths, sample, P, sections_out=None):
             s_, c_ = 0.0, float(bv[0])
             fit = np.full(len(bv), c_)
         out["bed_start"][i], out["bed_end"][i] = float(c_), float(c_ + s_ * L)
-        kb = kv[np.isfinite(kv)]
-        if len(kb):
-            out["bank_elevation"][i] = float(np.median(kb))
+        hk = (kv - bv)[np.isfinite(kv)]                 # bank heights above the bed, section by section
+        height = float(np.median(hk)) if len(hk) else np.nan
+        if len(hk):                                      # (medians of banks and beds taken over different sections
+            out["bank_height_m"][i] = height             # put the bank below the bed on 157 of SH12's sloping reaches)
+            out["bank_elevation"][i] = out["bed_elevation"][i] + height
         mad = float(np.median(np.abs(bv - fit)))
-        height = float(np.median(kb - np.median(bv))) if len(kb) else np.nan
         agree = float(np.clip(1.0 - mad / max(height, 0.2), 0.0, 1.0)) if np.isfinite(height) else 0.5
         conf = float(valid.mean()) * agree
         if hf:
