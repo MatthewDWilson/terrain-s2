@@ -2666,6 +2666,17 @@ with a candidate, 25 needing a structure, 9 of them on flow paths); structures 3
 24). Matt (3 Dec): "Success. It looks good." Remaining visible issue: channel lines are blocky (paths through 1 m
 cells), the next item (smoothing at output).
 
+Tests isolated from the machine's data folder (8 Dec, first Claude Code session on the GPU workstation): the baseline
+there had 6 failures (248 passed, 20 skipped), all stage A tests on synthetic scenes (`test_routed_network.py`,
+`test_catchment_mode.py`), while the same commit passed on C002IT. Cause: stage A takes its evidence from
+`<data>/models/channel_presence/model.pkl` when it exists (`presence_evidence`); on the workstation it does, so the
+trained model scored the synthetic reaches (evidence sum 45.05 against 50.00 without it, on
+`test_stage_a_v4_catchment_from_the_lidar`), the conditioned DEM differed, and the LiDAR catchment came to 1.17 km2
+instead of 1.80 (IoU 0.63: MfE's polygon kept). The code was right; the tests depended on the machine.
+`tests/conftest.py` now gives every test an empty temporary `TERRAIN_DATA_DIR` (tests that need one set their own).
+The environments also differ (workstation numpy 2.5.4, numba 0.68.0, shapely 2.2.0, scipy 1.17.1; C002IT numpy
+2.5.3, numba 0.67.0, shapely 2.1.2, scipy 1.18.1; both GDAL 3.13.3, GEOS 3.14.1): not the cause here.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
