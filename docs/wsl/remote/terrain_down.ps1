@@ -11,8 +11,8 @@ $distro = 'terrain'
 
 $running = (& $wsl -l --running 2>$null) -replace "`0", '' | Select-String -SimpleMatch $distro
 if ($running) {
-    & $wsl -d $distro --exec bash -lc 'bash ~/terrain/terrain_hpc.sh stop; bash ~/terrain/terrain_hpc.sh pipeline-stop' 2>&1 |
-        ForEach-Object { "  $_" }
+    "bash ~/terrain/terrain_hpc.sh stop; bash ~/terrain/terrain_hpc.sh pipeline-stop`n" |
+        & $wsl -d $distro --exec bash -c "tr -d '\r' | bash -ls" 2>&1 | ForEach-Object { "  $_" }
 }
 $k = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" |
     Where-Object { $_.CommandLine -like "*-d $distro --exec sleep infinity*" }
