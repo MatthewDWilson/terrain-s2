@@ -72,7 +72,7 @@ DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_p=0.5, breach_max_m=200.0, gap_
                 presence_model=None, presence_threshold=None, xs_step_m=20.0, xs_half_m=15.0,
                 road_prior=0.05, join_max_m=60.0, min_piece_m=20.0, river_min_m2=5.0e7, tier_p=dict(high=0.8,
                 medium=0.5, low=0.2, recorded=1.0), crossing_search_m=25.0, cut_margin_m=10.0, cut_road_m=15.0,
-                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1)
+                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1, match=True)
 NODATA = -9999.0
 RANK = dict(drain=0, stream=1, river=2)
 
@@ -1101,7 +1101,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     cd = Path(catchment_dir)
     from .catchment_refine import DEFAULTS as RD
     from . import channel_product as CP
-    P = dict(CP.DEFAULTS, **dict(RD, **P))
+    from . import channel_matching as CM
+    P = dict(CM.DEFAULTS, **dict(CP.DEFAULTS, **dict(RD, **P)))
     cat = gpd.read_file(cd / "catchment.gpkg", layer="catchment").to_crs(2193)
     catchment = cat.geometry.iloc[0]
     fixed = _layer(cd / "catchment.gpkg", "catchment_final")      # from the reconciliation (two passes): used as is
@@ -1252,9 +1253,25 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         src = [s_ if ch else "no evidence (connects)" for s_, ch in zip(src, N.channel)]
         N["class_v2"], N["class_source"] = base, src
         N["channel_source"] = np.where(N.channel, "routed", "flow path")
-    # 6. mapped lines the network misses, added (never removed)
+    # 6. mapped lines the network misses, added (never removed). Each channel once (``match``; Matt, 10 Dec): a mapped
+    # line is matched against the network and the mapped lines before it (OSM first, rivers first, longer first) and
+    # only its unmatched parts are added (``channel_matching``)
     added = []
-    if len(Mp) and len(N):
+    match_rep = dict(enabled=bool(P["match"]))
+    if len(Mp) and len(N) and P["match"]:
+        rank = np.empty(len(Mp), int)
+        rank[np.lexsort((-Mp.length.to_numpy(), -Mp.mapped_class.map(RANK).fillna(0).to_numpy(),
+                         (Mp.mapped_source != "osm").to_numpy()))] = np.arange(len(Mp))
+        parts, mm = CM.unmatched_parts(Mp.geometry, list(N.geometry) + list(Mp.geometry), P, src_rank=rank,
+                                       tgt_rank=np.r_[np.full(len(N), -1), rank])
+        for i, g in parts:
+            if g.length >= P["split_min_m"]:
+                r = Mp.iloc[i]
+                added.append(dict(geometry=g, class_v2=r.mapped_class, class_source=r.mapped_source,
+                                  channel_source=r.mapped_source, channel=True, name=r["name"]))
+        match_rep["mapped"] = dict(km=round(float(Mp.length.sum()) / 1000, 3), matched_km=round(float(mm.sum()) / 1000, 3),
+                                   added_km=round(sum(x["geometry"].length for x in added) / 1000, 3))
+    elif len(Mp) and len(N):
         nt = STRtree(N.geometry.to_numpy())
         for r in Mp.itertuples():
             g = r.geometry
@@ -1269,20 +1286,36 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                       class_source=r.mapped_source, channel_source=r.mapped_source, channel=True,
                                       name=r.name))
     # 7. detected reaches the network misses: added where their evidence reaches the threshold and they can join
+    # (``match``: only the parts of a reach that match neither the network, the mapped lines added, nor a detected
+    # reach before it, higher evidence first)
     joins, attempts, detected = [], [], []
     if len(R) and len(N):
-        nt = STRtree(N.geometry.to_numpy())
-        near = np.zeros(len(R), bool)
-        for i, g in enumerate(R.geometry):
-            idx = nt.query(g, predicate="dwithin", distance=P["evid_dist_m"])
-            if len(idx):
-                cov = sum(g.intersection(N.geometry.iloc[j].buffer(P["evid_dist_m"])).length for j in idx)
-                near[i] = cov >= 0.5 * g.length
-        cand = np.flatnonzero(~near & (ev >= thr) & R.intersects(catchment).to_numpy())
+        if P["match"]:
+            c0 = np.flatnonzero((ev >= thr) & R.intersects(catchment).to_numpy())
+            Rg = R.geometry.to_numpy()[c0]
+            rank = np.empty(len(c0), int)
+            rank[np.lexsort((-R.length.to_numpy()[c0], -ev[c0]))] = np.arange(len(c0))
+            fixed_t = list(N.geometry) + [x["geometry"] for x in added]
+            parts, mm = CM.unmatched_parts(Rg, fixed_t + list(Rg), P, src_rank=rank,
+                                           tgt_rank=np.r_[np.full(len(fixed_t), -1), rank])
+            cand = np.array([c0[i] for i, _ in parts], int)
+            geoms = [g for _, g in parts]
+            match_rep["detected"] = dict(km=round(float(R.length.to_numpy()[c0].sum()) / 1000, 3),
+                                         matched_km=round(float(mm.sum()) / 1000, 3),
+                                         unmatched_km=round(sum(g.length for g in geoms) / 1000, 3))
+        else:
+            nt = STRtree(N.geometry.to_numpy())
+            near = np.zeros(len(R), bool)
+            for i, g in enumerate(R.geometry):
+                idx = nt.query(g, predicate="dwithin", distance=P["evid_dist_m"])
+                if len(idx):
+                    cov = sum(g.intersection(N.geometry.iloc[j].buffer(P["evid_dist_m"])).length for j in idx)
+                    near[i] = cov >= 0.5 * g.length
+            cand = np.flatnonzero(~near & (ev >= thr) & R.intersects(catchment).to_numpy())
+            geoms = [R.geometry.iloc[i] for i in cand]
         from .catchment_mode import nodes
         from .connectivity import _UF
         if len(cand):
-            geoms = [R.geometry.iloc[i] for i in cand]
             ends, xy = nodes(geoms, 0.5)
             uf = _UF(len(xy))
             for a_, b_ in ends:
@@ -1306,11 +1339,20 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                     joins.append(dict(geometry=line, class_v2="flow path", class_source="join", channel_source="join",
                                       channel=False))
                     sub = R.iloc[cand[mem]]
-                    for g, cl in zip(sub.geometry, sub.get("class", pd.Series(["drain"] * len(sub))).astype(str)):
-                        detected.append(dict(geometry=g, class_v2="stream" if cl == "stream" else "drain",
+                    cls_ = sub.get("class", pd.Series(["drain"] * len(sub))).astype(str)
+                    for m_, cl in zip(mem, cls_):
+                        detected.append(dict(geometry=geoms[m_], class_v2="stream" if cl == "stream" else "drain",
                                              class_source="detected", channel_source="detected", channel=True))
     parts = [N] + [gpd.GeoDataFrame(x, geometry="geometry", crs=2193) for x in (added, detected, joins) if x]
     N = gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), geometry="geometry", crs=2193)
+    # 7b. fragments (``match``): chains of detected reaches and joins from a loose end to the first junction shorter
+    # than ``fragment_min_m``, dropped (kept in the layer ``fragments``)
+    frag = None
+    if P["match"] and len(N):
+        keep_f, n_f = CM.prune_fragments(N.geometry, N.channel_source.isin(["detected", "join"]).to_numpy(), P)
+        frag = N[~keep_f][["channel_source", "class_v2", "geometry"]].copy()
+        N = N[keep_f].reset_index(drop=True)
+        match_rep["fragments"] = dict(pieces=int(n_f), km=round(float(frag.length.sum()) / 1000, 3))
     # 8. classes consistent downstream (routed pieces, through flow paths)
     if "seg" in N:
         idx_of_seg = {}
@@ -1327,6 +1369,23 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                 down[rows_[-1]] = idx_of_seg[d_seg][0]
         N["upa_m2"] = N.get("upa_m2", pd.Series(np.nan, index=N.index))
         N["class_v2"], N["class_source"] = classes_v3(N, down, P)
+    # 8b. the other sources as attributes (``match``): the share of each line along which OSM, council lines and
+    # detected reaches (at the threshold) run; ``mapped_by`` the mapped sources along at least half of it; the OSM name
+    if P["match"] and len(N):
+        srcs = dict(osm=Mp[Mp.mapped_source == "osm"] if len(Mp) else Mp,
+                    council=Mp[Mp.mapped_source == "council"] if len(Mp) else Mp,
+                    detected=R[ev >= thr] if len(R) else R)
+        sh = CM.source_shares(N.geometry, {k: v.geometry.to_numpy() if len(v) else [] for k, v in srcs.items()}, P)
+        for k, (share, _) in sh.items():
+            N[f"{k}_share"] = np.round(share, 3)
+        N["mapped_by"] = ["+".join(k for k in ("osm", "council") if sh[k][0][i] >= 0.5) for i in range(len(N))]
+        if "name" not in N:
+            N["name"] = None
+        best = sh["osm"][1]
+        if len(srcs["osm"]) and "name" in srcs["osm"]:
+            nm = srcs["osm"]["name"].to_numpy()
+            fill = [nm[b] if (b >= 0 and s_ >= 0.5) else None for b, s_ in zip(best, sh["osm"][0])]
+            N["name"] = [a if isinstance(a, str) and a else f for a, f in zip(N["name"], fill)]
     # 9. the channel product (8 Dec): lines smoothed at output (ends and junctions fixed, kept in the bed), the raw ones
     # kept; then width and depth (stage B's where a detected reach runs along, else cross-sections) and the bed, bank
     # and hydro-flattening attributes, all on the smoothed lines
@@ -1404,6 +1463,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                  added_km=km(gpd.GeoDataFrame(detected, geometry="geometry", crs=2193)) if detected else 0.0,
                                  reasons={k: int(v) for k, v in pd.Series([a.get("reason") or "accepted" for a in attempts])
                                           .value_counts().items()} if attempts else {}),
+                   matching=match_rep,
                    pruned_km=km(pruned), network_km=km(N), network_km_in_catchment=km(inside),
                    class_km={k: km(N[N.class_v2 == k]) for k in ("river", "stream", "drain", "flow path")},
                    class_sources={k: int(v) for k, v in N.class_source.value_counts().items()},
@@ -1445,6 +1505,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                              crs=2193).to_file(f, layer="cross_sections", driver="GPKG")
         if len(pruned):
             pruned.to_file(f, layer="pruned", driver="GPKG")
+        if frag is not None and len(frag):
+            frag.to_file(f, layer="fragments", driver="GPKG")
         if len(X):
             X.to_file(f, layer="crossings", driver="GPKG")
         if attempts:

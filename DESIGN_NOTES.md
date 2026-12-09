@@ -2939,6 +2939,22 @@ post-processed into a model grid, so that a burn is handled appropriately at the
 than a cell is diluted by a cell mean, as f0fc19ea shows at 5 m). The products must therefore carry the burn's
 geometry and attributes (structure, cutline, width, inverts), not only the burned raster.
 
+`stage2/dem-conditioning` (with `stage2/channel-product`) merged into `main` (010e2ef, 10 Dec, Matt's go-ahead; 269
+passed, 22 skipped on Windows); the workstation mirror updated.
+
+### Step 2: each channel represented once (10 Dec)
+
+**Decisions (Matt, 10 Dec).**
+- **One line per channel.** Where two lines are the same channel (mapped + mapped, mapped + detected, detected +
+  routed), only one is kept: a change to the additive rule (29 Oct). The rule stays additive in what is represented
+  (no mapped channel is lost; the other sources become attributes of the line kept), not in the number of lines.
+- **OSM primacy:** where OSM maps the channel, the OSM line (redrawn on the LiDAR) is the one kept; council and
+  detected lines that match it add attributes only.
+- **Centrelines from imagery:** moving the kept line onto the centre of open water or the active braid in imagery
+  (discussed before as step 5) should be included.
+- **Fragments:** about 20 m is right for the length below which a loose detected piece is dropped, though any hard
+  value will have its failures; no better rule yet.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
