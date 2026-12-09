@@ -2774,6 +2774,81 @@ Decisions (Matt):
 - no clean-up of `terrain_data` until the method is finalised;
 - in production, finished catchments will move in the background to a network drive with ~10 TB spare.
 
+### Direction after the review; the honest and burned 1 m DEMs (9 Dec)
+
+**Direction (Matt, 9 Dec).** Agreed to pursue, in this order:
+1. the conditioned DEMs, inspected, then tested hydraulically;
+2. each channel represented once (a matching step instead of the 6 m additive rule) plus a fragment rule;
+3. classes;
+4. widths;
+5. centrelines.
+
+Proposals discussed:
+- **Widths:** a model on REC1 predictors (MAF, area, the REC classes for regional variation) alongside a power law,
+  as a prior and check on a measured width; trained on measured widths (Chang et al. trained on HYDRoSWOT
+  gauging measurements), not REC widths if those are modelled. Imagery for open water and gravel beds.
+- **Centrelines:** imagery water masks for open-water rivers; the 1 m LiDAR (middle or lowest line of the channel
+  mask) for the rest.
+- **Classes:** default `flow path` (undefined), with positive evidence above a threshold for drain, stream and river.
+
+Correction to the chain doc (§8.6): the stream default covers under 1 km per site. The stage B vote (C11's
+hand-set prior) decides almost every stream/drain class, and favours stream.
+
+**Hydraulic test** (Matt: FloodA5 with constant rainfall first; LISFLOOD-FP later through the researcher who runs it):
+- a comparison of DEM variants under the same forcing: raw, honest, burned;
+- FloodA5 `standard` takes the cell mean of the DEM, so a 1 m burn is diluted about 5x at 5 m; `sgs` builds face
+  conveyance from the fine DEM, and a 1 m `standard` run over the lower catchment (GPU, Float32) is the reference;
+- no culvert capacity either way: a burn is an open channel;
+- Julia is not yet installed on the workstation.
+
+**`dem_conditioning`** (new; `scripts/dem_conditioning.py --catchment <c>`). Integration plan §8.2-8.4. It writes
+`<catchment>/dem/`:
+- `dem_raw` (the mosaic of the tile cores, clipped to the catchment + 200 m), `dem_honest`, `dem_burned` (the §8.3
+  defaults) and `dem_burned_narrow` (narrow culverts burned at 1 m: §8.3's open question);
+- `modification_<variant>` (uint8 codes);
+- `conditioning.gpkg`: structures with their burn outcome per variant, a D8 routing check per DEM (`yes` /
+  `reversed` / `no`) and `end_offset_m`; repairs;
+- `conditioning.json`.
+
+Codes:
+- 1: bridge deck, where the cutline's profile stands 0.5 m above the line between its ends, over that span;
+- 2: culvert, a bed linear between the inverts over the burn width;
+- 4: stage A's joins, at most 1 m deep (`repair_max_cut_m`, a new safeguard);
+- 3 (channel obstructions): not available yet.
+
+Never raises the DEM (checked: 0 cells raised).
+
+Stage A fixes found on the way (structures layer):
+- **Cutline along the network.** The network's line through the crossing, through the detected culvert, gap/2 +
+  10 m either side. It was rebuilt perpendicular to the road from the candidate point: at 45 of SH12's 67
+  structures the ends lay 10-25 m off any channel on oblique crossings, and flow could not pass even when burned.
+  The 5 m carve is unchanged.
+- **Direction from the routed network**, the inverts only otherwise. The SH12 culvert's cutline was reversed: on
+  flat ground near the sea the inverts differ by 7 cm.
+- **Channel width from the channel lines at the cutline's ends** (the smaller, §8.3). The piece over a road is a
+  flow path of width 0, which made the SH12 culvert `structure_only`.
+- The model set is now recorded in `source_version`.
+
+**SH12** (`sh12_v2cp`, stage A rerun: network unchanged at 196.5 km, 67 structures; conditioning 2 min, 3 GB; each
+DEM 154 MB):
+
+| | raw | honest | burned | burned_narrow |
+|---|---|---|---|---|
+| flow passes (`yes`) of 64 | 23 | 22 | 43 | 50 |
+| blocked (`no`) | 39 | 40 | 18 | 11 |
+| reversed | 2 | 2 | 3 | 3 |
+
+- Burn outcomes: open channel 33 (burn depth median 2.1 m, max 10 m), structure only 9 (narrow: 9), bridge or
+  unknown 23, below tier 1, no change 1.
+- The known SH12 culvert passes §8.4 test 2: burned 7.1 m wide as an open channel; blocked on the raw and honest
+  DEMs, passes on both burned DEMs.
+- Decks removed at 10 of 19 bridges, by up to 3 m: to check in QGIS (real decks, or parallel lines ending in pools).
+- Repairs: 173 made (3,963 cells), 158 too deep (> 1 m), 19 crossing a structure.
+- Two crossings on near-flat ground (barrier 0.3 m) pass on the raw DEM but not after the burn. The check routes
+  D8 on filled flats almost arbitrarily there, so a result near its distance limit is marginal.
+- Tests: 7 new (synthetic scene: blocked until burned, never raised, corridor only, reversed cutline, deck present
+  or not, end to end); the structures test extended; full suite on the workstation 271 passed, 20 skipped.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
