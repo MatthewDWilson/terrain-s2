@@ -4,6 +4,8 @@ catchment, under constant rainfall, compared at the structures.
   prep     <catchment>/hydraulic/dem<k>_<variant>.tif: exact k x k block means of ``dem/dem_<variant>.tif`` (NaN where
            a block has any NODATA, so the domain ends at the data); with --box x0,y0,x1,y1 a 1 m crop instead
            (``dem1box_<variant>.tif``).
+  inflows  from a coarser run (--h5), the hydrographs entering the --box, as CSVs and FloodA5 ``--inflow-point``
+           arguments (``inflow_<tag>.args``), so a finer run over the box gets the flow from upstream.
   compare  reads each run's ``/statistics/max_water_depth`` (FloodA5 HDF5), writes ``maxdepth_<run>.tif`` on the
            model grid and, per structure (``dem/conditioning.gpkg``), the maximum depth within ``--ponding-m`` upstream
            and downstream of the cutline's ends on each run (``flood_test_<k>.gpkg`` and ``.csv``).
@@ -60,6 +62,70 @@ def prep(cdir, k, box, variants):
         print(out / name, z.shape, int(np.isfinite(z).sum()), "cells with data")
 
 
+def inflows(h5, box, outdir, tag, min_peak=0.05, inset_m=10.0):
+    """Hydrographs entering the box ``(x0, y0, x1, y1)`` (NZTM) in a coarser run: on each side, the cells whose
+    centres lie within one cell inside the edge, inward discharge per cell ``h * v.n * dx`` (negative counted as
+    0), grouped into runs of cells with any inflow (gaps of up to 2 cells joined). Each group whose peak exceeds
+    ``min_peak`` m3/s becomes ``<outdir>/inflow_<tag>_<k>.csv`` (``t_s,Q_m3s``) at its largest cell, ``inset_m``
+    inside the edge; returns ``[(lat, lon, csv, peak)]`` and the peak and volume of the groups left out."""
+    import h5py
+    from pyproj import Transformer
+    with h5py.File(h5, "r") as f:
+        lon, lat = f["mesh/center_lons"][()], f["mesh/center_lats"][()]
+        area = f["mesh/cell_area"][()]
+        t = f["results/t"][()]
+        x, y = Transformer.from_crs(4326, 2193, always_xy=True).transform(lon, lat)
+        dx = float(np.sqrt(np.median(area)))
+        x0, y0, x1, y1 = box
+        inside = (x > x0) & (x < x1) & (y > y0) & (y < y1)
+        sides = [("W", inside & (x - x0 < dx), (1, 0), y, lambda s: (x0 + inset_m, s)),
+                 ("E", inside & (x1 - x < dx), (-1, 0), y, lambda s: (x1 - inset_m, s)),
+                 ("S", inside & (y - y0 < dx), (0, 1), x, lambda s: (s, y0 + inset_m)),
+                 ("N", inside & (y1 - y < dx), (0, -1), x, lambda s: (s, y1 - inset_m))]
+        cells = np.unique(np.concatenate([np.nonzero(m)[0] for _, m, _, _, _ in sides]))
+        h = f["results/water_depth"][:, cells]
+        u = f["results/vel_u"][:, cells]
+        v = f["results/vel_v"][:, cells]
+    pos = {c: i for i, c in enumerate(cells)}
+    back = Transformer.from_crs(2193, 4326, always_xy=True)
+    out, left_peak, left_vol, k = [], 0.0, 0.0, 0
+    for name, m, (nx, ny), along, place in sides:
+        idx = np.nonzero(m)[0]
+        idx = idx[np.argsort(along[idx])]
+        j = np.array([pos[c] for c in idx])
+        q = np.clip(np.nan_to_num(h[:, j] * (u[:, j] * nx + v[:, j] * ny)) * dx, 0.0, None)   # (frames, cells)
+        wet = q.max(axis=0) > 1e-4
+        groups, cur, gap = [], [], 0
+        for i, w in enumerate(wet):
+            if w:
+                cur.append(i)
+                gap = 0
+            elif cur:
+                gap += 1
+                if gap > 2:
+                    groups.append(cur)
+                    cur, gap = [], 0
+        if cur:
+            groups.append(cur)
+        for g in groups:
+            Q = q[:, g].sum(axis=1)
+            if Q.max() < min_peak:
+                left_peak = max(left_peak, float(Q.max()))
+                left_vol += float(((Q[1:] + Q[:-1]) / 2 * np.diff(t)).sum())
+                continue
+            best = g[int(np.argmax(q[:, g].max(axis=0)))]
+            px, py = place(float(along[idx[best]]))
+            lo, la = back.transform(px, py)
+            csv = Path(outdir) / f"inflow_{tag}_{k}.csv"
+            with open(csv, "w") as fh:
+                fh.write("t_s,Q_m3s\n")
+                for tt, qq in zip(t, Q):
+                    fh.write(f"{tt:.1f},{qq:.4f}\n")
+            out.append((la, lo, str(csv), float(Q.max()), name))
+            k += 1
+    return out, left_peak, left_vol
+
+
 def _ends(line):
     return line.coords[0][:2], line.coords[-1][:2]
 
@@ -112,7 +178,9 @@ def compare(cdir, k, runs, ponding_m):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("prep", "compare"))
+    ap.add_argument("cmd", choices=("prep", "inflows", "compare"))
+    ap.add_argument("--h5", type=Path, help="inflows: the coarser run")
+    ap.add_argument("--tag", default="raw", help="inflows: name of the hydrograph set")
     ap.add_argument("--catchment", required=True, type=Path)
     ap.add_argument("--k", type=int, default=5, help="block size (m) for prep; the tag for compare")
     ap.add_argument("--box", help="x0,y0,x1,y1: a 1 m crop instead of block means")
@@ -123,6 +191,15 @@ def main():
     if a.cmd == "prep":
         box = tuple(float(v) for v in a.box.split(",")) if a.box else None
         prep(a.catchment, a.k, box, a.variants.split(","))
+    elif a.cmd == "inflows":
+        box = tuple(float(v) for v in a.box.split(","))
+        out = a.catchment / "hydraulic"
+        pts, lp, lv = inflows(a.h5, box, out, a.tag)
+        (out / f"inflow_{a.tag}.args").write_text(
+            " ".join(f"--inflow-point {la:.7f},{lo:.7f},{csv}" for la, lo, csv, _, _ in pts) + "\n")
+        for la, lo, csv, pk, side in pts:
+            print(side, f"{la:.6f},{lo:.6f}", f"peak {pk:.2f} m3/s", csv)
+        print(f"left out: largest peak {lp:.3f} m3/s, total volume {lv:.0f} m3")
     else:
         runs = {n: (Path(h), Path(g)) for n, h, g in (r.split("=") for r in a.run)}
         compare(a.catchment, a.k, runs, a.ponding_m)
