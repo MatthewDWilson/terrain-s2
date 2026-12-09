@@ -6,9 +6,12 @@ catchment, under constant rainfall, compared at the structures.
            (``dem1box_<variant>.tif``).
   inflows  from a coarser run (--h5), the hydrographs entering the --box, as CSVs and FloodA5 ``--inflow-point``
            arguments (``inflow_<tag>.args``), so a finer run over the box gets the flow from upstream.
-  compare  reads each run's ``/statistics/max_water_depth`` (FloodA5 HDF5), writes ``maxdepth_<run>.tif`` on the
-           model grid and, per structure (``dem/conditioning.gpkg``), the maximum depth within ``--ponding-m`` upstream
-           and downstream of the cutline's ends on each run (``flood_test_<k>.gpkg`` and ``.csv``).
+  compare  reads each run's ``/statistics/max_water_depth`` (FloodA5 HDF5), writes ``maxdepth_<run>.tif`` and the
+           maximum water level ``maxwl_<run>.tif`` (bed + depth, where deeper than 2 cm) on the model grid, their
+           differences from the raw DEM's run (``*_minus_raw.tif``; a burn deepens the water over the lowered bed, so
+           the water level is the measure) and, per structure (``dem/conditioning.gpkg``), at each cutline end the
+           maximum water level ``wl_`` and depth ``h_`` of the lowest wet cell within ``--ponding-m`` (the channel)
+           (``flood_test_<k>.gpkg`` and ``.csv``).
 
 FloodA5 (github.com/MatthewDWilson/FloodA5) runs separately: a raster-aligned Cartesian mesh from each DEM, NODATA
 cells dropped (``cases/scripts/drop_nodata_cells.jl``, so the edge of the data is an open boundary), standard flow.
@@ -136,7 +139,7 @@ def _ends(line):
     return line.coords[0][:2], line.coords[-1][:2]
 
 
-def compare(cdir, k, runs, ponding_m):
+def compare(cdir, k, runs, ponding_m, wet_m=0.02):
     import geopandas as gpd
     import h5py
     import rasterio
@@ -148,6 +151,7 @@ def compare(cdir, k, runs, ponding_m):
         with h5py.File(h5, "r") as f:
             hmax = f["statistics/max_water_depth"][()].astype(np.float32)
             lon, lat = f["mesh/center_lons"][()], f["mesh/center_lats"][()]
+            elev = f["mesh/elevations"][()].astype(np.float32)
             summ = dict(f["summary"].attrs) if "summary" in f else {}
         with rasterio.open(grid) as g:
             prof, T, shape, crs = g.profile.copy(), g.transform, g.shape, g.crs
@@ -156,15 +160,20 @@ def compare(cdir, k, runs, ponding_m):
         r = np.floor((T.f - y) / -T.e).astype(int)
         c = np.floor((x - T.c) / T.a).astype(int)
         D = np.full(shape, np.nan, np.float32)
+        E = np.full(shape, np.nan, np.float32)
         ok = (r >= 0) & (r < shape[0]) & (c >= 0) & (c < shape[1])
         D[r[ok], c[ok]] = hmax[ok]
-        prof.update(dtype="float32", nodata=np.nan)
+        E[r[ok], c[ok]] = elev[ok]
+        W = np.where(D > wet_m, D + E, np.nan).astype(np.float32)     # maximum water level (standard flow: depth
+        prof.update(dtype="float32", nodata=np.nan)                    # is above the cell's bed)
         with rasterio.open(out / f"maxdepth_{name}.tif", "w", **prof) as d:
             d.write(D, 1)
+        with rasterio.open(out / f"maxwl_{name}.tif", "w", **prof) as d:
+            d.write(W, 1)
         summary[name] = {kk: (vv.item() if hasattr(vv, "item") else vv) for kk, vv in summ.items()}
         cell = abs(T.a * T.e)
         summary[name].update({f"area_km2_over_{d}m": float((D > d).sum() * cell / 1e6) for d in (0.1, 0.3, 1.0)})
-        maps[name] = (D, prof)
+        maps[name] = (D, W, prof)
         rad = max(int(np.ceil(ponding_m / abs(T.a))), 1)
         for i, row in S.iterrows():
             g = row.geometry
@@ -172,18 +181,28 @@ def compare(cdir, k, runs, ponding_m):
                 continue
             for end, (px, py) in zip(("up", "dn"), _ends(g)):
                 rr, cc = int((T.f - py) // -T.e), int((px - T.c) // T.a)
-                w = D[max(rr - rad, 0):rr + rad + 1, max(cc - rad, 0):cc + rad + 1]
-                rows[i][f"h_{end}_{name}"] = float(np.nanmax(w)) if np.isfinite(w).any() else np.nan
-    if "raw" in maps:                                            # where conditioning changed the maximum depth
-        for name, (D, prof) in maps.items():
-            if name != "raw" and D.shape == maps["raw"][0].shape:
+                win = np.s_[max(rr - rad, 0):rr + rad + 1, max(cc - rad, 0):cc + rad + 1]
+                w, e = W[win], np.where(np.isfinite(W[win]), E[win], np.nan)
+                # the water level at the lowest wet cell near the end (the channel), and the depth there
+                if np.isfinite(e).any():
+                    j = np.unravel_index(np.nanargmin(e), e.shape)
+                    rows[i][f"wl_{end}_{name}"] = float(w[j])
+                    rows[i][f"h_{end}_{name}"] = float(D[win][j])
+                else:
+                    rows[i][f"wl_{end}_{name}"] = rows[i][f"h_{end}_{name}"] = np.nan
+    if "raw" in maps:                                  # where conditioning changed the maximum depth and water level
+        D0, W0, _ = maps["raw"]
+        for name, (D, W, prof) in maps.items():
+            if name != "raw" and D.shape == D0.shape:
                 with rasterio.open(out / f"maxdepth_{name}_minus_raw.tif", "w", **prof) as d:
-                    d.write(np.nan_to_num(D) - np.nan_to_num(maps["raw"][0]), 1)
+                    d.write(np.nan_to_num(D) - np.nan_to_num(D0), 1)
+                with rasterio.open(out / f"maxwl_{name}_minus_raw.tif", "w", **prof) as d:
+                    d.write((W - W0).astype(np.float32), 1)            # NaN unless wet in both
     for i, d in rows.items():
         for kk, vv in d.items():
             S.loc[i, kk] = vv
     keep = [c for c in S.columns if c in ("id", "class", "tier", "channel_class", "channel_width", "burn_burned",
-                                          "flows_raw", "flows_honest", "flows_burned") or c.startswith("h_")]
+                                          "flows_raw", "flows_honest", "flows_burned") or c.startswith(("h_", "wl_"))]
     S[keep + ["geometry"]].to_file(out / f"flood_test_{k}.gpkg", layer="structures", driver="GPKG")
     S[keep].to_csv(out / f"flood_test_{k}.csv", index=False)
     (out / f"flood_test_{k}.json").write_text(json.dumps(summary, indent=1, default=str))
