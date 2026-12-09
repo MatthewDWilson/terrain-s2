@@ -143,7 +143,7 @@ def compare(cdir, k, runs, ponding_m):
     out = cdir / "hydraulic"
     S = gpd.read_file(cdir / "dem" / "conditioning.gpkg", layer="structures")
     rows = {i: {} for i in S.index}
-    summary = {}
+    summary, maps = {}, {}
     for name, (h5, grid) in runs.items():
         with h5py.File(h5, "r") as f:
             hmax = f["statistics/max_water_depth"][()].astype(np.float32)
@@ -162,6 +162,9 @@ def compare(cdir, k, runs, ponding_m):
         with rasterio.open(out / f"maxdepth_{name}.tif", "w", **prof) as d:
             d.write(D, 1)
         summary[name] = {kk: (vv.item() if hasattr(vv, "item") else vv) for kk, vv in summ.items()}
+        cell = abs(T.a * T.e)
+        summary[name].update({f"area_km2_over_{d}m": float((D > d).sum() * cell / 1e6) for d in (0.1, 0.3, 1.0)})
+        maps[name] = (D, prof)
         rad = max(int(np.ceil(ponding_m / abs(T.a))), 1)
         for i, row in S.iterrows():
             g = row.geometry
@@ -171,6 +174,11 @@ def compare(cdir, k, runs, ponding_m):
                 rr, cc = int((T.f - py) // -T.e), int((px - T.c) // T.a)
                 w = D[max(rr - rad, 0):rr + rad + 1, max(cc - rad, 0):cc + rad + 1]
                 rows[i][f"h_{end}_{name}"] = float(np.nanmax(w)) if np.isfinite(w).any() else np.nan
+    if "raw" in maps:                                            # where conditioning changed the maximum depth
+        for name, (D, prof) in maps.items():
+            if name != "raw" and D.shape == maps["raw"][0].shape:
+                with rasterio.open(out / f"maxdepth_{name}_minus_raw.tif", "w", **prof) as d:
+                    d.write(np.nan_to_num(D) - np.nan_to_num(maps["raw"][0]), 1)
     for i, d in rows.items():
         for kk, vv in d.items():
             S.loc[i, kk] = vv
