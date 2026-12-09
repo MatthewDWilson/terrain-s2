@@ -41,6 +41,13 @@ detected channels decide where it runs and how far up it goes:
    likely the same channel); the crossing candidate's ``p_structure`` where the path crosses a road (``road_prior``
    where there is none); and ``exp(-rise / rise_sigma_m)`` for how far it climbs above its start (not counted
    through a road a candidate opens). No fixed rise, gap or crossing distance.
+   **Each channel once** (``match``, on; Matt, 10 Dec 2026; ``channel_matching``): the mapped lines the network
+   misses and the detected reaches are added only where they match neither the network nor a line added before
+   them (within ``match_dist_m``, running the same way within ``match_angle_deg``; OSM before council, rivers before
+   streams before drains; detected reaches by evidence); loose chains of detected reaches and joins shorter than
+   ``fragment_min_m`` are dropped (layer ``fragments``); each line records the share of its length along which OSM,
+   council lines and detected reaches run (``osm_share``, ``council_share``, ``detected_share``, ``mapped_by``) and
+   the OSM name. ``match: false`` restores the 6 m additive rule.
 7. **Classes in order**: each segment's class from its evidence (OSM river areas and tags, the U-Net's class, the
    stage B class), then made consistent downstream: nothing below a stream is a drain, nothing below a river less than
    a river. Joined drains stay drains.
