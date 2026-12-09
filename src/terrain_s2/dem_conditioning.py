@@ -9,10 +9,13 @@ over the catchment buffered by ``clip_buffer_m`` (cells further out are NODATA).
 code  modification                    honest   burned   method
 ====  ==============================  =======  =======  ===========================================================
 0     unmodified                      yes      yes      -
-1     unremoved bridge deck removed   yes      yes      each line parallel to the cutline, over the channel width,
-                                                        interpolated between its two ends (the terrain either side
-                                                        of the deck); applied only where it lowers the DEM by at least
-                                                        ``deck_min_m`` somewhere (else ``no_deck``)
+1     unremoved bridge deck removed   yes      yes      a deck is where the cutline's own profile stands at least
+                                                        ``deck_min_m`` above the line between its ends (else
+                                                        ``no_deck``); over that span (+ 2 m) and the channel width,
+                                                        each line parallel to the cutline is interpolated between its
+                                                        two ends (the terrain either side of the deck). (9 Dec: a test
+                                                        on every parallel line found "decks" at 15 of SH12's 19
+                                                        bridges, cutting banks where the section changes)
 2     culvert burned                  -        yes      bed linear from ``invert_up`` to ``invert_dn`` along the
                                                         cutline, over the burn width
 3     channel obstruction breached    yes      yes      not available yet (needs 1 m breach paths)
@@ -191,13 +194,20 @@ def bridge_plan(z0, T, row, P):
         return None, "outside"
     (ax, ay), (bx, by) = line.coords[0][:2], line.coords[-1][:2]
     (nax, nay), (nbx, nby) = _end_normals(line)                    # each cell's line parallel to the cutline
+    # the deck: where the cutline's own profile stands at least deck_min_m above the line between its ends
+    rc, ccc, sc, _ = corridor(line, 0.0, T, z0.shape)
+    za0, zb0 = _sample(z0, T, [ax, bx], [ay, by])
+    excess = z0[rc, ccc] - (za0 + (zb0 - za0) * sc)
+    if not np.isfinite(excess).any() or np.nanmax(excess) < P["deck_min_m"]:
+        return None, "no_deck"
+    on = np.nan_to_num(excess) >= P["deck_min_m"] / 2.0
+    pad = 2.0 / max(line.length, 1.0)
+    s0, s1 = sc[on].min() - pad, sc[on].max() + pad                     # the deck's span along the cutline
     za = _sample(z0, T, ax + o * nax, ay + o * nay)
     zb = _sample(z0, T, bx + o * nbx, by + o * nby)
     new = za + (zb - za) * s
-    drop = z0[rr, cc] - new
-    if not np.isfinite(drop).any() or np.nanmax(drop) < P["deck_min_m"]:
-        return None, "no_deck"
-    return (rr, cc, new), "deck_removed"
+    k = (s >= s0) & (s <= s1)
+    return (rr[k], cc[k], new[k]), "deck_removed"
 
 
 def culvert_width(row, P, below_min):
