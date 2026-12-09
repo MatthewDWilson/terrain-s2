@@ -2933,6 +2933,12 @@ same DEM; the water added (rain + inflows) agrees between the three runs to 0.02
 - Honest against raw: 1,819 cells (0.002 km2) differ by more than 0.1 m; no structure's level changes. The hillside
   bridges whose decks matter at 5 m lie south of the box.
 
+**Matt's review (10 Dec).** The results are good and the burned DEM makes exactly the changes expected; no rerun with
+a 3 m burn width. To keep in mind: the structures and channels vector layers will matter when the elevation data are
+post-processed into a model grid, so that a burn is handled appropriately at the model's resolution (a burn narrower
+than a cell is diluted by a cell mean, as f0fc19ea shows at 5 m). The products must therefore carry the burn's
+geometry and attributes (structure, cutline, width, inverts), not only the burned raster.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
