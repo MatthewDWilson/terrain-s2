@@ -2,9 +2,13 @@
 
 One row per place the network crosses a road:
 
-- ``geometry``: the cutline across the barrier, upstream -> downstream: the candidate's own line, else rebuilt across the
-  road (``routed_network.cutlines``; for a crossing without a candidate, across the road at the crossing, 15 m + the
-  margin either side). Its direction is the routed network's where the crossing is on a routed line or flow path (drawn
+- ``geometry``: the cutline across the barrier, upstream -> downstream, along the network (``cutline_source``
+  ``network``; 9 Dec): the network's line through the crossing, followed through connected pieces, from ``half``
+  metres upstream of the candidate (the detected culvert; the crossing point when there is none) to ``half`` metres
+  downstream, through the candidate; ``half`` is ``gap_m / 2 + cut_margin_m`` (15 m + the margin when the gap is
+  unknown; at most ``cut_half_max_m``). Without a network line, the candidate's own line, else rebuilt perpendicular
+  to the road (``routed_network.cutlines``; ``across_road``), as stage A's 5 m carve still does: on oblique crossings
+  that put the ends in the paddock, 10-25 m off the channel at 45 of SH12's 67 structures. Its direction is the routed network's where the crossing is on a routed line or flow path (drawn
   downstream), else from the inverts (the higher end first); ``orientation`` says which (9 Dec: on flat ground near the
   sea the inverts differ by centimetres and reversed the SH12 culvert's cutline);
 - ``class``: ``bridge`` (candidate tier "bridge"), ``recorded`` (a council or asset structure), ``culvert`` (a candidate),
@@ -59,6 +63,60 @@ def _end_widths(g, N, tree):
     return out
 
 
+def _chain(N, tree, k, reach):
+    """Coordinates of network piece ``k`` (in its drawn direction) extended at both ends through connected pieces
+    (an end within 0.5 m; the most nearly straight on) by up to ``reach`` metres either way."""
+    from shapely.geometry import LineString, Point
+    coords = [c[:2] for c in N.geometry.iloc[k].coords]
+    used = {k}
+    for at_end in (True, False):
+        total = 0.0
+        while total < reach and len(coords) >= 2:
+            pt, prev = (coords[-1], coords[-2]) if at_end else (coords[0], coords[1])
+            d0 = np.subtract(pt, prev)
+            d0 = d0 / (np.hypot(*d0) or 1.0)
+            best, bc = None, -2.0
+            for i in tree.query(Point(pt), predicate="dwithin", distance=0.5):
+                i = int(i)
+                if i in used:
+                    continue
+                c = [q[:2] for q in N.geometry.iloc[i].coords]
+                if len(c) < 2:
+                    continue
+                if np.hypot(*np.subtract(c[0], pt)) <= 0.5:
+                    nxt = c
+                elif np.hypot(*np.subtract(c[-1], pt)) <= 0.5:
+                    nxt = c[::-1]
+                else:
+                    continue
+                d1 = np.subtract(nxt[1], nxt[0])
+                cos = float(np.dot(d0, d1 / (np.hypot(*d1) or 1.0)))
+                if cos > bc:
+                    best, bc = (i, nxt), cos
+            if best is None:
+                break
+            i, nxt = best
+            used.add(i)
+            total += LineString(nxt).length
+            coords = coords + nxt[1:] if at_end else nxt[::-1][:-1] + coords
+    return coords
+
+
+def network_cutline(N, tree, k, c, half):
+    """The cutline along network piece ``k``'s line through point ``c`` (the candidate or the crossing): from ``half``
+    m before ``c`` to ``half`` m after it, along the line, through ``c`` when it is off the line."""
+    from shapely.geometry import LineString
+    from shapely.ops import substring
+    path = LineString(_chain(N, tree, k, half + 5.0))
+    d = path.project(c)
+    a, b = max(d - half, 0.0), min(d + half, path.length)
+    if b - a < 1.0:
+        return None
+    if path.distance(c) <= 1.0:
+        return substring(path, a, b)
+    return LineString([path.interpolate(a).coords[0][:2], (c.x, c.y), path.interpolate(b).coords[0][:2]])
+
+
 def _id(x, y):
     return hashlib.sha1(f"{round(x, 0):.0f},{round(y, 0):.0f}".encode()).hexdigest()[:16]
 
@@ -80,12 +138,23 @@ def structures(X, N, crossings, roads, dem_files, P, model_set=None):
         p = x.geometry
         k = int(x.get("candidate", -1)) if x.get("candidate", -1) == x.get("candidate", -1) else -1
         cand = crossings.iloc[[k]] if (crossings is not None and k >= 0) else None
-        if cand is not None:
-            cut = cutlines(cand.assign(p_structure=1.0), roads, dict(P, carve_p=0.0))
-        else:
-            fake = gpd.GeoDataFrame(dict(p_structure=[1.0]), geometry=[p], crs=2193)
-            cut = cutlines(fake, roads, dict(P, carve_p=0.0))
-        g = cut[0][0] if cut else LineString([(p.x - 1, p.y), (p.x + 1, p.y)])
+        kl = int(x.line) if "line" in x and x.line == x.line and int(x.line) < len(N) else -1
+        g = None
+        if kl >= 0:
+            c = cand.geometry.iloc[0] if cand is not None else p
+            c = c if c.geom_type == "Point" else c.interpolate(0.5, normalized=True)
+            gm = float(cand.gap_m.iloc[0]) if cand is not None and "gap_m" in cand and                 cand.gap_m.iloc[0] is not None and np.isfinite(float(cand.gap_m.iloc[0])) else np.nan
+            half = min((gm / 2 if np.isfinite(gm) else 15.0) + P["cut_margin_m"], P["cut_half_max_m"])
+            g = network_cutline(N, tree, kl, c, half)
+        cut_src = "network"
+        if g is None:
+            cut_src = "across_road"
+            if cand is not None:
+                cut = cutlines(cand.assign(p_structure=1.0), roads, dict(P, carve_p=0.0))
+            else:
+                fake = gpd.GeoDataFrame(dict(p_structure=[1.0]), geometry=[p], crs=2193)
+                cut = cutlines(fake, roads, dict(P, carve_p=0.0))
+            g = cut[0][0] if cut else LineString([(p.x - 1, p.y), (p.x + 1, p.y)])
         b = g.bounds
         zz, T = _mosaic(dem_files, (np.floor(b[0] - 8), np.floor(b[1] - 8), np.ceil(b[2] + 8), np.ceil(b[3] + 8)))
         inv, crest = [np.nan, np.nan], np.nan
@@ -138,6 +207,7 @@ def structures(X, N, crossings, roads, dem_files, P, model_set=None):
                          channel_width=None if width is None else round(width, 2),
                          channel_width_up=round(w_up, 2) if np.isfinite(w_up) else None,
                          channel_width_dn=round(w_dn, 2) if np.isfinite(w_dn) else None, orientation=orient,
+                         cutline_source=cut_src,
                          channel_class=None if line is None else line.get("class_v2"),
                          upstream_area=None if line is None or "upa_m2" not in line or line.upa_m2 != line.upa_m2
                          else float(line.upa_m2),
