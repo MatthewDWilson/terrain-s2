@@ -25,7 +25,9 @@ code  modification                    honest   burned   method
 ====  ==============================  =======  =======  ===========================================================
 
 Which culverts are burned (§8.3; ``DEFAULTS``): class ``culvert`` with a tier of at least ``min_tier``, or a recorded
-structure (``recorded_always``); never one on a stopbank or without a cutline. The burn width is the channel width
+structure (``recorded_always``); never one on a stopbank or without a cutline, and not one whose channel is a drain
+(``channel_class``; ``burn_drains``, off: drains are not burned; 9 Dec, Matt doubted a culvert burn on a drain at
+SH12). The burn width is the channel width
 when it is at least ``burn_min_width_m`` (an open channel); below that, ``below_min`` decides: ``none`` (the structure
 only, not burned), ``narrow`` (the opening, else ``narrow_default_m``) or ``full`` (the channel width). A burn cutting
 deeper than ``max_cut_m`` below the DEM is not made (``too_deep``). Each structure's outcome per variant goes in
@@ -57,6 +59,7 @@ DEFAULTS = dict(
     min_tier="medium",           # high | medium | low
     classes=("culvert",),        # classes eligible for burning
     recorded_always=True,        # recorded structures always included
+    burn_drains=False,           # culverts on a drain (channel_class) are not burned (rule: drains are not burned)
     burn_min_width_m=4.0,        # channel width at or above which a culvert is burned as an open channel
     below_min="none",            # none | narrow | full
     narrow_default_m=1.0,        # 'narrow' width when no opening is recorded
@@ -235,6 +238,8 @@ def eligible(row, P):
         return None
     if row["class"] not in P["classes"]:
         return "class_excluded"
+    if not P["burn_drains"] and row.get("channel_class") == "drain":
+        return "drain"
     if TIER_RANK.get(row.tier, 0) < TIER_RANK[P["min_tier"]]:
         return "below_tier"
     if not (np.isfinite(row.invert_up) and np.isfinite(row.invert_dn)):

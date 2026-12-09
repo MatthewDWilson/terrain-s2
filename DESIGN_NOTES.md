@@ -2849,6 +2849,20 @@ DEM 154 MB):
 - Tests: 7 new (synthetic scene: blocked until burned, never raised, corridor only, reversed cutline, deck present
   or not, end to end); the structures test extended; full suite on the workstation 271 passed, 20 skipped.
 
+**Matt's review (9 Dec).** Bridges: decks removed as expected, including those the LINZ processing missed (the
+original reason for this work). Burn width: the 4 m open-channel threshold is a reasonable guess, though many
+culverts under roads are probably no wider than about 3 m. He asked why channel 2282 (a detected drain) is burned and
+2250 (also a detected drain) is not, doubting either should be, or that 2282's width is right:
+
+- 2282 crosses a metalled road (LINZ); a culvert is detected there (`road_end_pair`, tier high) with the cutline
+  along 2282. 2282's own width is 0 (its cross-sections are mostly across the road), so the end-width rule takes the
+  stream upstream (2280, stage B 4.55 m) and the river downstream (13.3 m): 4.55 m, above 4 m, so an open channel.
+- 2250 crosses no mapped road, so there is no crossing or structure; only its first 2 m lie in the SH12 culvert's
+  corridor. Its 0.7 m rise is an unmapped barrier: a channel obstruction (code 3, not built yet).
+- Change: culverts whose channel (`channel_class`) is a drain are no longer burned (`burn_drains`, off; outcome
+  `drain`), the rule "drains are not burned". The class is the stage B vote, which leans to stream, so some drains
+  still burn as streams; the learned classes (step 3) and widths (step 4) address that.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

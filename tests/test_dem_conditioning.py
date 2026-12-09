@@ -101,6 +101,10 @@ def test_culvert_eligibility(scene):
     assert D.eligible(_row(_culvert(scene, cls="unknown")), P) == "class_excluded"
     assert D.eligible(_row(_culvert(scene, cls="recorded", tier=None)), P) is None
     S = _culvert(scene)
+    S["channel_class"] = ["drain"]
+    assert D.eligible(_row(S), P) == "drain"
+    assert D.eligible(_row(S), dict(P, burn_drains=True)) is None
+    S = _culvert(scene)
     S["on_stopbank"] = [True]
     assert D.eligible(_row(S), P) == "on_stopbank"
     plan, why, w = D.culvert_plan(scene.z, scene.transform, _row(_culvert(scene)), dict(P, burn_min_width_m=4.0),
