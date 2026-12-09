@@ -2862,6 +2862,51 @@ culverts under roads are probably no wider than about 3 m. He asked why channel 
 - Change: culverts whose channel (`channel_class`) is a drain are no longer burned (`burn_drains`, off; outcome
   `drain`), the rule "drains are not burned". The class is the stage B vote, which leans to stream, so some drains
   still burn as streams; the learned classes (step 3) and widths (step 4) address that.
+- Rerun (d8d317e): burned as open channel 23 (was 33), `drain` 13; flow passes (`yes`) at 38 of 64 on the burned DEM
+  (was 43), 42 on burned_narrow (was 50); raw 23, honest 22 unchanged.
+
+### The hydraulic test of the SH12 DEMs (9 Dec)
+
+**Why.** The routing check (§8.4 test 2) says whether D8 flow passes a structure; a hydraulic model says what that
+changes for flooding: where water stands behind road embankments on the raw DEM and how much a burn lowers it. Matt
+(9 Dec): run FloodA5 automatically under constant rainfall with the standard flow model (and hand LISFLOOD-FP runs to
+the researcher later); about 5 m for the catchment, 1 m on the GPU in Float32 for a smaller area at the lower end.
+
+**Set-up** (`scripts/flood_test.py`; FloodA5 0.10.1, Julia 1.12.6 as pinned by its Manifest, in WSL
+`~/floodmodel/FloodA5`, headless with `FLOODA5_NO_VIS=1`; PyCall rebuilt on Julia's own Conda Python, as on Linux
+it otherwise takes the system Python, without pya5):
+
+- DEMs: exact 5 x 5 block means of `dem_raw`, `dem_honest`, `dem_burned` (NaN where a block has any NODATA); a
+  raster-aligned Cartesian mesh per DEM; NODATA cells dropped (`cases/scripts/drop_nodata_cells.jl`), so the edge of
+  the data (catchment + 200 m) is an open boundary (normal depth) and the outlet drains; NaN cells would be walls.
+- 20 mm/h for 6 h on every cell, Manning's n 0.04 everywhere, no infiltration; standard flow, GPU, Float32.
+- 1 m: the box x 1640500-1643300, y 6072900-6077000 (the SH12 corridor, most of the structures, the outlet;
+  10.1 M cells), with the flow entering across its edges taken from the 5 m run of the same DEM (`inflows`: depth x
+  inward velocity x 5 m per edge cell, every 600 s; groups over 0.05 m3/s, spread over their main cells; the main
+  river enters from the south at 157 m3/s at 6 h), `--source-order post`.
+- Analysis environment: a separate micromamba env `flood` (h5py, geopandas, rasterio): adding h5py to `terrain-s2`
+  would have rebuilt its GDAL HDF5/netCDF plugins.
+
+**5 m results** (2.1 M cells; 8 min a run on the GPU, 56x real time; mass error 1e-10 %):
+
+| | raw | honest | burned |
+|---|---|---|---|
+| volume out of the domain by 6 h (of 6.29 Mm3) | 3.62 Mm3 | 3.62 Mm3 | 3.71 Mm3 |
+| area deeper than 0.1 / 0.3 / 1 m (km2) | 2.72 / 2.01 / 0.81 | same | 2.66 / 1.96 / 0.78 |
+
+- Maximum water level at the upstream end of each structure (lowest wet cell within 15 m), burned minus raw: of the
+  23 open-channel burns, 15 lower it by more than 0.1 m (median -0.23 m; up to -2.2 m at 38ab3af2, -1.9 m at
+  28f8d5c8, -1.4 m at 62404f49, -1.2 m at 5aad19e3), 2 raise it (+0.45 m, +0.36 m: water now arriving through
+  another burn). The head across the road falls, e.g. 3.6 to 0.7 m, 2.1 to 0.0 m, 1.5 to 0.0 m; downstream levels
+  rise by up to 0.9 m where the water now passes.
+- Unburned structures (drain, structure_only, below tier, bridges): 8 of 43 change by more than 0.1 m. Three
+  hillside bridges (056231ae, 8659cb91, 0ef33af0: -0.9, -0.6, -0.8 m) change the same on the honest DEM: their
+  decks are removed, so the water runs lower under them. Four on the lower flat fall by 0.16-0.21 m with the flat's
+  general level, lowered by the burns; one (f80faec0, a drain beside the burned 30ee0be6) rises 0.36 m.
+- Honest against raw: 71 cells differ by more than 0.1 m, all lower (deck removal; the repairs hardly show at 5 m).
+- On the whole catchment, the burns release about 90,000 m3 (2.5 % of the outflow by 6 h) that the raw DEM holds
+  behind road embankments. A 4-7 m burn is about one 5 m cell, blurred by the block mean: the 1 m runs are the
+  check of what the burns do locally.
 
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
