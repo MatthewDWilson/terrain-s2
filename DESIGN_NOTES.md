@@ -2955,6 +2955,47 @@ passed, 22 skipped on Windows); the workstation mirror updated.
 - **Fragments:** about 20 m is right for the length below which a loose detected piece is dropped, though any hard
   value will have its failures; no better rule yet.
 
+**Why the copies.** Stage A checked each mapped line and each detected reach against the routed network only, never
+against the lines already added. After the redrawing on the LiDAR, mapped lines of one channel lie on one bed: within
+1 m of each other over 20 m or more, SH12 OSM + OSM 5.5 km; Ashley OSM + council 26.6 km, OSM + OSM 6.5 km, council
++ council 8.2 km (exact copies: a line taken once per tile it crosses); 4383 OSM + OSM 28.2 km (1.3 km exact).
+
+**`channel_matching`** (new; stage A's ``match``, on). See the module docstring. Two lines are the same channel where
+they lie within 6 m and run the same way (within 30 degrees, directions over 10 m); mapped lines are added only where
+they match neither the network nor a mapped line before them (OSM first, rivers, streams, drains, longer first);
+detected reaches likewise (higher evidence first), only their unmatched parts; loose chains of detected reaches and
+joins under 20 m dropped (layer ``fragments``); ``osm_share``, ``council_share``, ``detected_share``, ``mapped_by`` and
+the OSM name on every line. First run with directions over +-1 m: detected + routed copies rose (SH12 12 to 44
+pairs, 4383 100 to 606): stage B's reaches follow the 1 m raster in steps, and over 2 m their direction differed from
+the routed line beside them by 30 degrees at the median. Hence ``match_dir_m`` (10 m) and distance alone for lines
+shorter than that. Tests: 8.
+
+**Results** (stage A with ``network_v2`` on `runs_v2`, into `sh12_v2m`, `ashley_655_v2m`, `c4383_m`; against
+`sh12_v2cp`, `ashley_655_v2cp`, `c4383_cp`; near-duplicates as `diag_net.py`: within 4 m over 20 m and half the
+shorter line):
+
+| | SH12 before / after | Ashley before / after | 4383 before / after |
+|---|---|---|---|
+| near-duplicate pairs (overlap km) | 35 (2.74) / 21 (0.56) | 74 (5.69) / 43 (1.35) | 214 (11.18) / 213 (5.87) |
+| of which mapped + mapped | 12 (1.98) / 0 | 14 (2.96) / 0 | 23 (4.21) / 0 |
+| detected + routed | 12 (0.44) / 11 (0.27) | 35 (1.73) / 25 (0.69) | 100 (3.69) / 142 (3.70) |
+| routed + routed (not yet treated) | 10 (0.29) / 10 (0.29) | 10 (0.44) / 10 (0.44) | 46 (1.44) / 46 (1.44) |
+| fragments dropped | - / 84 (0.9 km) | - / 56 (0.6 km) | - / 452 (4.6 km) |
+| network km | 196.5 / 202.7 | 463.2 / 488.6 | 1567.7 / 1667.4 |
+| detected km added | 24.2 / 34.5 | 50.6 / 80.4 | 189.7 / 299.9 |
+| crossings / structures | 84, 67 / 86, 69 | 436, 392 / 489, 437 | 374, 361 / 398, 384 |
+| stage A time | 2 min / 2 min | 4 / 4 min | 23 / 36 min |
+
+- Network more than 6 m from the old one: SH12 9.5 km, Ashley 29.6 km, 4383 103.0 km, almost all detected reaches
+  (above the presence threshold, 0.0072) that the old rule dropped whole because half of them lay within 6 m of the
+  network: the branch leaving the network went with the part beside it. Old network more than 6 m from the new:
+  3.0, 3.9, 23.7 km (detected: fragments and matched parts). Layers `new_only` and `lost` in `<site>/compare_*.gpkg`.
+- The detected + routed pairs left at 4383 are mostly short routed pieces beside detected reaches that leave the
+  network, and detected reaches that weave across a routed line (median 5.5 m from it); 0.2 % of the network.
+- `mapped_by`: SH12 OSM 54.1 km; Ashley OSM 50.9, council 33.5, both 21.2 km; 4383 OSM 284.3 km.
+- Short pieces with a loose end left (SH12): the tips of detected chains of 20-40 m (kept by the rule) and 9 short
+  routed heads (median 7 m; not removable).
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
