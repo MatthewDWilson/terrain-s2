@@ -7,7 +7,10 @@ then both went in: an OSM line clipped differently in two tiles' context, counci
 
 - **Matching** (``match_samples``): a line is sampled every ``match_step_m``; a sample matches a target line when it
   lies within ``match_dist_m`` of it and the two run in the same direction there (within ``match_angle_deg``,
-  either way along): a tributary meeting a channel at an angle is not matched to it.
+  either way along): a tributary meeting a channel at an angle is not matched to it. Directions are taken over
+  ``match_dir_m`` (stage B's reaches follow the 1 m raster in steps: over +-1 m their direction differed from the
+  routed line beside them by 30 degrees at the median, SH12); a line shorter than that has no direction worth
+  testing and is matched on distance alone.
 - **Priority** (``src_rank`` / ``tgt_rank``): within one set of lines (the mapped lines, say), a line is matched
   only against lines ranked before it, so of two copies the first is kept: OSM first (OSM primacy, Matt 10 Dec),
   rivers before streams before drains, longer first, then council lines.
@@ -24,16 +27,16 @@ from __future__ import annotations
 
 import numpy as np
 
-DEFAULTS = dict(match_dist_m=6.0, match_angle_deg=30.0, match_step_m=2.0, match_min_m=20.0, fragment_min_m=20.0,
-                end_tol_m=1.0)
+DEFAULTS = dict(match_dist_m=6.0, match_angle_deg=30.0, match_dir_m=10.0, match_step_m=2.0, match_min_m=20.0,
+                fragment_min_m=20.0, end_tol_m=1.0)
 
 
 def _arr(geoms):
     return np.asarray(list(geoms), dtype=object)
 
 
-def _samples(geoms, step):
-    """Sample points every ``step`` along each line: owner, distance along, xy, unit tangent."""
+def _samples(geoms, step, h=1.0):
+    """Sample points every ``step`` along each line: owner, distance along, xy, unit tangent (over +-``h`` m)."""
     import shapely
     geoms = _arr(geoms)
     if not len(geoms):
@@ -43,7 +46,6 @@ def _samples(geoms, step):
     owner = np.repeat(np.arange(len(geoms)), n + 1)
     d = np.concatenate([np.linspace(0.0, l_, k + 1) for l_, k in zip(L, n)])
     g = geoms[owner]
-    h = min(1.0, step / 2.0)
     xy = shapely.get_coordinates(shapely.line_interpolate_point(g, d))
     a = shapely.get_coordinates(shapely.line_interpolate_point(g, np.clip(d - h, 0.0, L[owner])))
     b = shapely.get_coordinates(shapely.line_interpolate_point(g, np.clip(d + h, 0.0, L[owner])))
@@ -67,7 +69,9 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     import shapely
     from shapely import STRtree
     P = dict(DEFAULTS, **(P or {}))
-    owner, d, xy, t = _samples(geoms, P["match_step_m"])
+    h = P["match_dir_m"] / 2.0
+    owner, d, xy, t = _samples(geoms, P["match_step_m"], h)
+    short = (shapely.length(_arr(geoms)) < P["match_dir_m"])[owner] if len(owner) else np.zeros(0, bool)
     matched = np.zeros(len(owner), bool)
     which = np.full(len(owner), -1)
     targets = _arr(targets)
@@ -86,12 +90,12 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     tg = targets[tj]
     s = shapely.line_locate_point(tg, pts[pi])
     tl = shapely.length(tg)
-    h = min(1.0, P["match_step_m"] / 2.0)
     a = shapely.get_coordinates(shapely.line_interpolate_point(tg, np.clip(s - h, 0.0, tl)))
     b = shapely.get_coordinates(shapely.line_interpolate_point(tg, np.clip(s + h, 0.0, tl)))
     u = _unit(b - a)
     cos = np.abs((u * t[pi]).sum(1))
-    good = (cos >= np.cos(np.radians(P["match_angle_deg"]))) & (np.hypot(*u.T) > 0) & (np.hypot(*t[pi].T) > 0)
+    good = ((cos >= np.cos(np.radians(P["match_angle_deg"]))) & (np.hypot(*u.T) > 0) & (np.hypot(*t[pi].T) > 0)) | \
+        short[pi]
     # the closest good target for each sample
     dist = shapely.distance(tg, pts[pi])
     order = np.lexsort((dist, pi))

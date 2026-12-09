@@ -35,6 +35,23 @@ def test_priority_keeps_the_first_of_two_copies():
     assert [i for i, _ in parts] == [1]
 
 
+def test_stepped_raster_line_matched():
+    # a channel at about 20 degrees drawn on the 1 m raster (unit steps), and a smooth line along it 2 m off
+    xs, ys, x, y = [0.0], [0.0], 0, 0
+    for k in range(150):
+        x += 1
+        xs.append(x); ys.append(y)
+        if k % 3 == 2:
+            y += 1
+            xs.append(x); ys.append(y)
+    step = LineString(zip(xs, ys))
+    smooth = LineString([(0, 2), (150, 52)])
+    parts, mm = M.unmatched_parts([step], [smooth])
+    assert parts == [] and mm[0] > 0.9 * step.length
+    short = LineString([(10, 5), (11, 6), (12, 6)])          # under match_dir_m: on distance alone
+    assert M.unmatched_parts([short], [smooth])[0] == []
+
+
 def test_distance_and_angle_limits():
     main = LineString([(0, 0), (200, 0)])
     far = LineString([(0, 10), (200, 10)])                  # 10 m away: another channel
