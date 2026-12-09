@@ -67,6 +67,27 @@ def test_structures_layer(tmp_path):
     assert abs(c.geometry.coords[0][0] - 60) < 1 and len(c.id) == 16 and "network_v2" in c.source_version
     u = S[S["class"] == "unknown"].iloc[0]
     assert u.needs_structure and u.confidence is None or np.isnan(u.confidence)
+    assert c.orientation == "inverts" and c.channel_width_up == 2.0 and c.channel_width_dn == 2.0
+    # a routed line drawn south -> north orients the cutline its way; the piece over the road (a flow path of width 0)
+    # does not set the width: the channel lines at the cutline's ends do (the smaller)
+    N2 = gpd.GeoDataFrame(dict(class_v2=["stream", "flow path", "stream"], channel_source=["routed", "flow path", "routed"],
+                               width_m=[3.0, 0.0, 5.0], upa_m2=[5e4, 5e4, 5e4]),
+                          geometry=[L([(60, 20), (60, 90)]), L([(60, 90), (60, 110)]), L([(60, 110), (60, 180)])], crs=2193)
+    Xc2 = RN.network_crossings(N2, roads, cand.iloc[[0]], RN.DEFAULTS)
+    c2 = structures(Xc2, N2, cand.iloc[[0]], roads, [tmp_path / "dem.tif"], RN.DEFAULTS).iloc[0]
+    assert c2.orientation == "network" and c2.geometry.coords[0][1] < c2.geometry.coords[-1][1]
+    assert c2.channel_width == 3.0 and {c2.channel_width_up, c2.channel_width_dn} == {3.0, 5.0}
+    # an oblique crossing: the cutline follows the channel (its ends on the line), through the candidate
+    N3 = gpd.GeoDataFrame(dict(class_v2=["stream"], channel_source=["routed"], width_m=[2.0], upa_m2=[5e4]),
+                          geometry=[L([(20, 20), (180, 180)])], crs=2193)
+    cand3 = gpd.GeoDataFrame(dict(tier=["high"], p_structure=[0.7], gap_m=[12.0], source=["testA"]),
+                             geometry=[Point(101, 100)], crs=2193)
+    Xc3 = RN.network_crossings(N3, roads, cand3, RN.DEFAULTS)
+    c3 = structures(Xc3, N3, cand3, roads, [tmp_path / "dem.tif"], RN.DEFAULTS).iloc[0]
+    assert c3.cutline_source == "network" and c3.orientation == "network"
+    ends = [Point(c3.geometry.coords[0]), Point(c3.geometry.coords[-1])]
+    assert max(N3.geometry.iloc[0].distance(q) for q in ends) < 1.0 and c3.geometry.distance(Point(101, 100)) < 1.0   # within 1 m: the line itself
+    assert abs(c3.geometry.length - 32.0) < 1.5                                  # 6 + 10 m either side of the candidate
 
 
 def test_trace_down():

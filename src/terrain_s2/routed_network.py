@@ -46,6 +46,12 @@ detected channels decide where it runs and how far up it goes:
    a river. Joined drains stay drains.
 8. **Crossings** wherever the network meets a road, each with the nearest crossing candidate (its ``p_structure``,
    tier and distance) or none (``needs_structure``: the network passes a road no candidate explains).
+9. **The channel product** (``channel_product``, 8 Dec 2026; design §6.3): the lines (``channels`` and ``mapped``)
+   smoothed at output, ends and junctions fixed and kept in the bed (the raw lines in ``channels_raw`` and
+   ``mapped_raw``, linked by ``reach_id``), then ``bed_elevation`` (and ``bed_start``, ``bed_end``),
+   ``bank_elevation``, ``hydroflattened``, ``bed_estimate_method`` and ``confidence`` per reach from 1 m cross-sections
+   every 5 m (``xs_layer: true`` writes them as the layer ``cross_sections``). Widths, crossings and structures use the
+   smoothed lines.
 
 ``trace`` reports, for given points (e.g. the SH12 culvert), what each stage has near them.
 """
@@ -1094,7 +1100,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     P = dict(DEFAULTS, **(params or {}))
     cd = Path(catchment_dir)
     from .catchment_refine import DEFAULTS as RD
-    P = dict(RD, **P)
+    from . import channel_product as CP
+    P = dict(CP.DEFAULTS, **dict(RD, **P))
     cat = gpd.read_file(cd / "catchment.gpkg", layer="catchment").to_crs(2193)
     catchment = cat.geometry.iloc[0]
     fixed = _layer(cd / "catchment.gpkg", "catchment_final")      # from the reconciliation (two passes): used as is
@@ -1320,7 +1327,21 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                 down[rows_[-1]] = idx_of_seg[d_seg][0]
         N["upa_m2"] = N.get("upa_m2", pd.Series(np.nan, index=N.index))
         N["class_v2"], N["class_source"] = classes_v3(N, down, P)
-    # 9. width and depth: stage B's where a detected reach runs along, else cross-sections
+    # 9. the channel product (8 Dec): lines smoothed at output (ends and junctions fixed, kept in the bed), the raw ones
+    # kept; then width and depth (stage B's where a detected reach runs along, else cross-sections) and the bed, bank
+    # and hydro-flattening attributes, all on the smoothed lines
+    N["reach_id"] = np.arange(len(N))
+    sampler = CP.DemSampler(tiles, cores, bundles)
+    N_raw, Mp_raw, smooth_rep = None, None, {}
+    if P["smooth"] and len(N):
+        N_raw = N[["reach_id", "class_v2", "channel_source", "geometry"]].copy()
+        geoms, smooth_rep["channels"] = CP.smooth_lines(list(N.geometry), sampler, P)
+        N = N.set_geometry(gpd.GeoSeries(geoms, index=N.index, crs=2193))
+        if len(Mp):
+            Mp_raw = Mp.copy()
+            geoms, smooth_rep["mapped"] = CP.smooth_lines(list(Mp.geometry), sampler, P)
+            Mp = Mp.set_geometry(gpd.GeoSeries(geoms, index=Mp.index, crs=2193))
+        log(f"smoothed: {smooth_rep['channels']}")
     N["width_m"] = np.nan
     N["depth_m"] = np.nan
     N["width_source"] = None
@@ -1345,6 +1366,11 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         q = ((c[:, 0] - T5.c) // T5.a).astype(int).clip(0, w - 1)
         ua.append(float(upa[r, q].max()))
     N["upa_m2"] = np.where(N.upa_m2.notna(), N.upa_m2, ua) if "upa_m2" in N else ua
+    xs_rows = [] if P["xs_layer"] else None
+    if len(N):
+        for k_, v_ in CP.attributes(list(N.geometry), N.width_m.to_numpy(float), sampler, P, xs_rows).items():
+            N[k_] = v_
+        N["width_m"], N["width_source"] = CP.flat_widths(N.width_m, N.width_source, N.hydroflattened, N.flat_width_m)
     X = network_crossings(N, roads, cross, P)
     from .structures_layer import structures
     ST = structures(X, N, cross, roads, dem_files, P, model_set=P.get("model_set_name"))
@@ -1388,7 +1414,15 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                    crossings=dict(total=int(len(X)), with_candidate=int((~X.needs_structure).sum()) if len(X) else 0,
                                   needs_structure=int(X.needs_structure.sum()) if len(X) else 0,
                                   needs_structure_on_flow_paths=int((X.needs_structure & (X.cls == "flow path")).sum())
-                                  if len(X) else 0))
+                                  if len(X) else 0),
+                   smoothing=smooth_rep,
+                   attributes=dict(
+                       hydroflattened_km=km(N[N.hydroflattened]) if "hydroflattened" in N else 0.0,
+                       method_km={k: km(N[N.bed_estimate_method == k]) for k in CP.METHODS}
+                       if "bed_estimate_method" in N else {},
+                       bank_found_km=km(N[N.bank_elevation.notna()]) if "bank_elevation" in N else 0.0,
+                       confidence_median=round(float(N.confidence.median()), 3) if "confidence" in N and len(N) else None,
+                       xs_valid_median=round(float(N.xs_valid.median()), 3) if "xs_valid" in N and len(N) else None))
     if trace_points:
         summary["trace"] = trace(trace_points, dict(candidates=cross, stage_b=R, network=N, crossings=X), P)
     if write:
@@ -1398,6 +1432,17 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         N.to_file(f, layer="channels", driver="GPKG")
         if len(Mp):
             Mp.to_file(f, layer="mapped", driver="GPKG")
+        if N_raw is not None:                     # the unsmoothed lines, for checking (reach_id links them)
+            N_raw.to_file(f, layer="channels_raw", driver="GPKG")
+        if Mp_raw is not None:
+            Mp_raw.to_file(f, layer="mapped_raw", driver="GPKG")
+        if xs_rows:
+            from shapely.geometry import LineString as _LS
+            XS = pd.DataFrame(xs_rows)
+            XS["reach_id"] = N.reach_id.to_numpy()[XS.line.to_numpy()]
+            gpd.GeoDataFrame(XS.drop(columns=["line", "x0", "y0", "x1", "y1"]),
+                             geometry=[_LS([(a, b), (c, d)]) for a, b, c, d in zip(XS.x0, XS.y0, XS.x1, XS.y1)],
+                             crs=2193).to_file(f, layer="cross_sections", driver="GPKG")
         if len(pruned):
             pruned.to_file(f, layer="pruned", driver="GPKG")
         if len(X):

@@ -51,6 +51,7 @@ def main():
         from terrain_s2.ml.model_set import stage_params
         params = dict(stage_params(a.model_set, "stage_a"), **params)
         params = {k: v for k, v in params.items() if v is not None}
+        params["model_set_name"] = a.model_set                 # recorded in the structures' source_version
     if a.v1:
         s = A.run_catchment(cd, a.runs, a.bundles or data / "tiles", params=params)
         keys = ("km_in", "km_out", "km_in_catchment", "reached_share_of_length", "isolated_kept", "isolated_kept_km",
@@ -61,7 +62,7 @@ def main():
         s = RN.run_catchment(cd, a.runs, a.bundles or data / "tiles", params=params, trace_points=pts)
         keys = ("catchment_area", "evidence", "outlet", "offsets", "mapped", "detected", "pruned_km", "network_km",
                 "network_km_in_catchment", "structures",
-                "class_km", "class_sources", "strahler_km", "crossings", "trace")
+                "class_km", "class_sources", "strahler_km", "crossings", "smoothing", "attributes", "trace")
     print("\n" + "\n".join(f"{k}: {s.get(k)}" for k in keys))
     print(f"\n-> {cd / 'network_a.gpkg'}\n-> {cd / 'stage_a.json'}")
 

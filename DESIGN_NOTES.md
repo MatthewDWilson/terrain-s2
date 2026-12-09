@@ -2677,6 +2677,268 @@ instead of 1.80 (IoU 0.63: MfE's polygon kept). The code was right; the tests de
 The environments also differ (workstation numpy 2.5.4, numba 0.68.0, shapely 2.2.0, scipy 1.17.1; C002IT numpy
 2.5.3, numba 0.67.0, shapely 2.1.2, scipy 1.18.1; both GDAL 3.13.3, GEOS 3.14.1): not the cause here.
 
+**The channel product (8 Dec; design §6.3, handover next step 1; branch `stage2/channel-product`).** Matt (3 Dec): the
+channel lines are blocky (least-cost paths through 1 m cells). New module `channel_product.py`, stage A step 9:
+
+- *Smoothing at output* (`smooth_lines`): each line resampled every metre and smoothed by a moving average (7 m, two
+  passes) between fixed points that never move: its ends and every point where another line's end touches it within
+  0.5 m (joins, tributaries meeting it part-way), so shared nodes stay shared. A smoothed point moves up to 0.5 m
+  freely and up to 1 m only where the 1 m DEM is no more than 0.25 m above the raw line's bed there; otherwise it is
+  pulled back towards the raw point (half, a quarter, none). Douglas-Peucker 0.1 m per piece. Applied to `channels`
+  and `mapped`; the raw lines are kept as `channels_raw` and `mapped_raw` (`reach_id`). Widths, crossings and
+  structures use the smoothed lines.
+- *Attributes from cross-sections every 5 m* (`attributes`): `bed_elevation` (median section minimum within 2 m of
+  the line) with `bed_start` / `bed_end` from a straight-line fit; `bank_height_m` (median of the lower bank top above
+  the section's bed; a bank top is where the profile, having risen 0.05 m, stops rising by 0.05 m over 3 m; a valley
+  side still rising at the section's end is no bank) and `bank_elevation` = bed + bank height; `hydroflattened` (at
+  least 3 valid sections, half of them with the surface within 0.02 m of the bed over at least 20 m); then the width
+  is the flat surface's where wider (`flat_widths`); `bed_estimate_method`; `confidence` (provisional: share of valid
+  sections x agreement of the section minima with their fit, relative to the bank height; at most 0.25 when
+  hydro-flattened). Sections are 15 m either side, or 0.75 x the width + 10 m, widened once (x 3, up to 150 m) where
+  the profile is flat to its ends or finds no bank. `xs_layer: true` writes them (`cross_sections`).
+
+Checked on SH12 (`catchments/sh12_cp`, `runs_c`), Ashley 655 (`ashley_655_cp`, `runs_c2`) and 4383 (`c4383_cp`,
+`runs_v2`, the reconciled catchment), against current `main` on the same inputs (`sh12_base`, `ashley_655_base`;
+4383 against `c4383d`): the raw network is identical (197.8, 479.4 and 1,620.8 km); smoothing shortens it 3.2-3.4 %
+(the steps of the 1 m paths); connections (line ends within 0.5 m of another line) kept: 6,013 -> 6,015, 10,704 ->
+10,709, 47,572 -> 47,614; distance from the raw line per reach (Hausdorff) median 0.78-0.85 m, 95th percentile
+1.13-1.14 m, maximum 1.32 m (the 1 m cap is against the line resampled every metre: the raw corners lie a little
+further); 2.4-4.8 % of points pulled back to stay in the bed; vertices +21 to +47 %. Crossings 66 -> 64 (SH12), 442
+-> 436 (Ashley), 386 -> 374 (4383), structures 56 -> 54, 398 -> 393, 373 -> 361: at 4383 every lost crossing had
+another within 15 m (a blocky line crossing a road twice); at SH12 and Ashley three pairs were channels running along
+a road (0-7 degrees, within 0-2 m of its centreline for 30 m and more) whose steps crossed it; none was a real
+crossing, recorded structures unchanged (4 at Ashley), needs_structure unchanged. The SH12 main culvert is found as
+before (network 0.2 m, crossing 0.9 m, p_structure 0.65). Bed found on 100 % of the length, bank on 98-100 %; bank
+height median: SH12 river 3.2, stream 2.4, drain 0.5 m; Ashley stream 0.8, drain 0.4, river 0.2 m (low: to check);
+4383 stream 2.6, river 1.7 m. Hydro-flattened: 11.0 km at 4383 (87 reaches, 9.65 km of river on the Waipapa estuary,
+flat widths 20-91 m, median 47 m), none at SH12 or Ashley. Run time: SH12 1.5 min, Ashley 2.9, 4383 23.4 (as before
+the change); peak memory 1.6 GB.
+
+Fixed on the way (first run): bank medians and bed medians over different sections put the bank below the bed on 157
+(SH12) and 123 (Ashley) sloping reaches, hence `bank_height_m`; single sections on flat ground called 12 (SH12) and
+31 (Ashley) reaches of 1-3 m hydro-flattened, hence 3 sections at least; the existing width rules gave 0 m on the
+hydro-flattened estuary (stage B and cross-sections both read a flat profile as no channel), hence `flat_widths`.
+Tests (`test_channel_product.py`, 10): a blocky path along a V channel (nearer the channel, ends and a mid-line
+junction kept, length within 3 % of the true channel's); a right-angle bend in a 1 m channel (the corner is cut onto
+the bank without the bed check); a trapezoidal channel; a 40 m hydro-flattened river (width known or not); banks on
+part of a steep reach; a valley side; a short reach on flat ground; `flat_widths`; the DEM sampler; stage A writing
+the new layers. For Matt's review in QGIS before merging.
+
+**Matt's review of the channel product; the chain written out; production-set reruns** (9 Dec). Matt (QGIS, SH12,
+4383, Ashley 655):
+- the smoothing is good, but the lines still miss the centreline;
+- short two-node fragments joined at one end only;
+- the same channel twice, a short way apart;
+- 4383's routed DEM and catchment cut off on the north side of the channel at the lower end;
+- widths reasonable upstream, but about 3x too narrow at the outlet and estuary, and about 10x at Ashley's lower
+  reach (6 m at fid 3932);
+- some streams should be rivers and some drains or flow paths;
+- a 0.2 m bank height on Ashley's river reaches is unlikely;
+- the crossings and culverts look in good shape (the original aim: a better DEM for hydraulic modelling, with the
+  missed culverts corrected).
+
+Matt: without a clean network with reasonable attributes, what is generated may need rethinking. Before further
+decisions he asked for the processing chain written out: `docs/channel_network_v2_chain.md` (flow diagrams, each
+step's logic and settings, where each attribute comes from, what is learned and what hand-set, and the review's
+problems traced to the steps, with figures).
+
+The causes, as measured with `~/terrain/diag_net.py`:
+- **Fragments:** 95 % of the short two-vertex pieces with a free end are stage B reaches added whole by stage A's
+  detected-channel step (median 2 m).
+- **Duplicates:** stage A adds mapped lines and detected reaches by a 6 m distance test, and nothing says "same
+  channel". Detected + routed pairs are the largest share at 4383 (100 pairs, 3.7 km); OSM + OSM and council + OSM
+  pairs also occur.
+- **Widths:** cannot exceed what the channel mask sees (top-hats at 11 and 21 m, the U-Net), or 30 m in stage A's
+  cross-sections; river widths reach at most 22 m on all three sites. No check against catchment size; Chang et al.
+  2024 (WRR, doi:10.1029/2023WR036733), on width from catchment predictors, was added by Matt as a lead.
+- **River class:** only from OSM. **Stream or drain:** almost entirely stage C's hand-set prior (C11) through the
+  stage B vote, which favours stream (SH12 91.1 km stream / 1.8 km drain from that vote; Ashley 203.4 / 38.4). The
+  default `stream` covers under 1 km per site (corrected after first blaming the default).
+- **Presence model:** at 0.0072 it lets almost everything through.
+- **4383:** likely the single-outlet catchment, which leaves out flats draining straight to open water. To be
+  confirmed on `catchment_lidar` and the reconciliation's `unclaimed` layer.
+- **Not produced yet:** the conditioned and burned 1 m DEMs (design §6.1).
+
+Matt asked why SH12 and Ashley were on older stage C runs:
+- `network_v2` (23 Nov) is `c_proto`'s stage C with the retrained scorer, so `runs_c2` (28 and 30 Oct) was not rerun.
+- The 8 Dec SH12 runs (`sh12_base`, `sh12_cp`) read `runs_c` (23 Oct, before `river_mask: physics`) by mistake; the
+  reviewed SH12 runs since 28 Oct read `runs_c2`.
+- Both sites were rerun with `network_v2` through C, B and A into `runs_v2` (15 tiles, 12 min) and
+  `catchments/sh12_v2cp`, `ashley_655_v2cp`:
+  - SH12: 196.5 km; 84 crossings, 67 structures; the main culvert crossed 0.9 m from it (p 0.67). `sh12_v4`: 198.4
+    km, 86, 69.
+  - Ashley 655: 463.2 km and the same 436 crossings as on 8 Dec.
+  - The problems are the same: SH12 576 fragments and 35 duplicate pairs; Ashley 548 and 74.
+
+Decisions (Matt):
+- no clean-up of `terrain_data` until the method is finalised;
+- in production, finished catchments will move in the background to a network drive with ~10 TB spare.
+
+### Direction after the review; the honest and burned 1 m DEMs (9 Dec)
+
+**Direction (Matt, 9 Dec).** Agreed to pursue, in this order:
+1. the conditioned DEMs, inspected, then tested hydraulically;
+2. each channel represented once (a matching step instead of the 6 m additive rule) plus a fragment rule;
+3. classes;
+4. widths;
+5. centrelines.
+
+Proposals discussed:
+- **Widths:** a model on REC1 predictors (MAF, area, the REC classes for regional variation) alongside a power law,
+  as a prior and check on a measured width; trained on measured widths (Chang et al. trained on HYDRoSWOT
+  gauging measurements), not REC widths if those are modelled. Imagery for open water and gravel beds.
+- **Centrelines:** imagery water masks for open-water rivers; the 1 m LiDAR (middle or lowest line of the channel
+  mask) for the rest.
+- **Classes:** default `flow path` (undefined), with positive evidence above a threshold for drain, stream and river.
+
+Correction to the chain doc (§8.6): the stream default covers under 1 km per site. The stage B vote (C11's
+hand-set prior) decides almost every stream/drain class, and favours stream.
+
+**Hydraulic test** (Matt: FloodA5 with constant rainfall first; LISFLOOD-FP later through the researcher who runs it):
+- a comparison of DEM variants under the same forcing: raw, honest, burned;
+- FloodA5 `standard` takes the cell mean of the DEM, so a 1 m burn is diluted about 5x at 5 m; `sgs` builds face
+  conveyance from the fine DEM, and a 1 m `standard` run over the lower catchment (GPU, Float32) is the reference;
+- no culvert capacity either way: a burn is an open channel;
+- Julia is not yet installed on the workstation.
+
+**`dem_conditioning`** (new; `scripts/dem_conditioning.py --catchment <c>`). Integration plan §8.2-8.4. It writes
+`<catchment>/dem/`:
+- `dem_raw` (the mosaic of the tile cores, clipped to the catchment + 200 m), `dem_honest`, `dem_burned` (the §8.3
+  defaults) and `dem_burned_narrow` (narrow culverts burned at 1 m: §8.3's open question);
+- `modification_<variant>` (uint8 codes);
+- `conditioning.gpkg`: structures with their burn outcome per variant, a D8 routing check per DEM (`yes` /
+  `reversed` / `no`) and `end_offset_m`; repairs;
+- `conditioning.json`.
+
+Codes:
+- 1: bridge deck, where the cutline's profile stands 0.5 m above the line between its ends, over that span;
+- 2: culvert, a bed linear between the inverts over the burn width;
+- 4: stage A's joins, at most 1 m deep (`repair_max_cut_m`, a new safeguard);
+- 3 (channel obstructions): not available yet.
+
+Never raises the DEM (checked: 0 cells raised).
+
+Stage A fixes found on the way (structures layer):
+- **Cutline along the network.** The network's line through the crossing, through the detected culvert, gap/2 +
+  10 m either side. It was rebuilt perpendicular to the road from the candidate point: at 45 of SH12's 67
+  structures the ends lay 10-25 m off any channel on oblique crossings, and flow could not pass even when burned.
+  The 5 m carve is unchanged.
+- **Direction from the routed network**, the inverts only otherwise. The SH12 culvert's cutline was reversed: on
+  flat ground near the sea the inverts differ by 7 cm.
+- **Channel width from the channel lines at the cutline's ends** (the smaller, §8.3). The piece over a road is a
+  flow path of width 0, which made the SH12 culvert `structure_only`.
+- The model set is now recorded in `source_version`.
+
+**SH12** (`sh12_v2cp`, stage A rerun: network unchanged at 196.5 km, 67 structures; conditioning 2 min, 3 GB; each
+DEM 154 MB):
+
+| | raw | honest | burned | burned_narrow |
+|---|---|---|---|---|
+| flow passes (`yes`) of 64 | 23 | 22 | 43 | 50 |
+| blocked (`no`) | 39 | 40 | 18 | 11 |
+| reversed | 2 | 2 | 3 | 3 |
+
+- Burn outcomes: open channel 33 (burn depth median 2.1 m, max 10 m), structure only 9 (narrow: 9), bridge or
+  unknown 23, below tier 1, no change 1.
+- The known SH12 culvert passes §8.4 test 2: burned 7.1 m wide as an open channel; blocked on the raw and honest
+  DEMs, passes on both burned DEMs.
+- Decks removed at 10 of 19 bridges, by up to 3 m: to check in QGIS (real decks, or parallel lines ending in pools).
+- Repairs: 173 made (3,963 cells), 158 too deep (> 1 m), 19 crossing a structure.
+- Two crossings on near-flat ground (barrier 0.3 m) pass on the raw DEM but not after the burn. The check routes
+  D8 on filled flats almost arbitrarily there, so a result near its distance limit is marginal.
+- Tests: 7 new (synthetic scene: blocked until burned, never raised, corridor only, reversed cutline, deck present
+  or not, end to end); the structures test extended; full suite on the workstation 271 passed, 20 skipped.
+
+**Matt's review (9 Dec).** Bridges: decks removed as expected, including those the LINZ processing missed (the
+original reason for this work). Burn width: the 4 m open-channel threshold is a reasonable guess, though many
+culverts under roads are probably no wider than about 3 m. He asked why channel 2282 (a detected drain) is burned and
+2250 (also a detected drain) is not, doubting either should be, or that 2282's width is right:
+
+- 2282 crosses a metalled road (LINZ); a culvert is detected there (`road_end_pair`, tier high) with the cutline
+  along 2282. 2282's own width is 0 (its cross-sections are mostly across the road), so the end-width rule takes the
+  stream upstream (2280, stage B 4.55 m) and the river downstream (13.3 m): 4.55 m, above 4 m, so an open channel.
+- 2250 crosses no mapped road, so there is no crossing or structure; only its first 2 m lie in the SH12 culvert's
+  corridor. Its 0.7 m rise is an unmapped barrier: a channel obstruction (code 3, not built yet).
+- Change: culverts whose channel (`channel_class`) is a drain are no longer burned (`burn_drains`, off; outcome
+  `drain`), the rule "drains are not burned". The class is the stage B vote, which leans to stream, so some drains
+  still burn as streams; the learned classes (step 3) and widths (step 4) address that.
+- Rerun (d8d317e): burned as open channel 23 (was 33), `drain` 13; flow passes (`yes`) at 38 of 64 on the burned DEM
+  (was 43), 42 on burned_narrow (was 50); raw 23, honest 22 unchanged.
+
+### The hydraulic test of the SH12 DEMs (9 Dec)
+
+**Why.** The routing check (§8.4 test 2) says whether D8 flow passes a structure; a hydraulic model says what that
+changes for flooding: where water stands behind road embankments on the raw DEM and how much a burn lowers it. Matt
+(9 Dec): run FloodA5 automatically under constant rainfall with the standard flow model (and hand LISFLOOD-FP runs to
+the researcher later); about 5 m for the catchment, 1 m on the GPU in Float32 for a smaller area at the lower end.
+
+**Set-up** (`scripts/flood_test.py`; FloodA5 0.10.1, Julia 1.12.6 as pinned by its Manifest, in WSL
+`~/floodmodel/FloodA5`, headless with `FLOODA5_NO_VIS=1`; PyCall rebuilt on Julia's own Conda Python, as on Linux
+it otherwise takes the system Python, without pya5):
+
+- DEMs: exact 5 x 5 block means of `dem_raw`, `dem_honest`, `dem_burned` (NaN where a block has any NODATA); a
+  raster-aligned Cartesian mesh per DEM; NODATA cells dropped (`cases/scripts/drop_nodata_cells.jl`), so the edge of
+  the data (catchment + 200 m) is an open boundary (normal depth) and the outlet drains; NaN cells would be walls.
+- 20 mm/h for 6 h on every cell, Manning's n 0.04 everywhere, no infiltration; standard flow, GPU, Float32.
+- 1 m: the box x 1640500-1643300, y 6072900-6077000 (the SH12 corridor, most of the structures, the outlet;
+  10.1 M cells), with the flow entering across its edges taken from the 5 m run of the same DEM (`inflows`: depth x
+  inward velocity x 5 m per edge cell, every 600 s; groups over 0.05 m3/s, spread over their main cells; the main
+  river enters from the south at 157 m3/s at 6 h), `--source-order post`.
+- Analysis environment: a separate micromamba env `flood` (h5py, geopandas, rasterio): adding h5py to `terrain-s2`
+  would have rebuilt its GDAL HDF5/netCDF plugins.
+
+**5 m results** (2.1 M cells; 8 min a run on the GPU, 56x real time; mass error 1e-10 %):
+
+| | raw | honest | burned |
+|---|---|---|---|
+| volume out of the domain by 6 h (of 6.29 Mm3) | 3.62 Mm3 | 3.62 Mm3 | 3.71 Mm3 |
+| area deeper than 0.1 / 0.3 / 1 m (km2) | 2.72 / 2.01 / 0.81 | same | 2.66 / 1.96 / 0.78 |
+
+- Maximum water level at the upstream end of each structure (lowest wet cell within 15 m), burned minus raw: of the
+  23 open-channel burns, 15 lower it by more than 0.1 m (median -0.23 m; up to -2.2 m at 38ab3af2, -1.9 m at
+  28f8d5c8, -1.4 m at 62404f49, -1.2 m at 5aad19e3), 2 raise it (+0.45 m, +0.36 m: water now arriving through
+  another burn). The head across the road falls, e.g. 3.6 to 0.7 m, 2.1 to 0.0 m, 1.5 to 0.0 m; downstream levels
+  rise by up to 0.9 m where the water now passes.
+- Unburned structures (drain, structure_only, below tier, bridges): 8 of 43 change by more than 0.1 m. Three
+  hillside bridges (056231ae, 8659cb91, 0ef33af0: -0.9, -0.6, -0.8 m) change the same on the honest DEM: their
+  decks are removed, so the water runs lower under them. Four on the lower flat fall by 0.16-0.21 m with the flat's
+  general level, lowered by the burns; one (f80faec0, a drain beside the burned 30ee0be6) rises 0.36 m.
+- Honest against raw: 71 cells differ by more than 0.1 m, all lower (deck removal; the repairs hardly show at 5 m).
+- On the whole catchment, the burns release about 90,000 m3 (2.5 % of the outflow by 6 h) that the raw DEM holds
+  behind road embankments. A 4-7 m burn is about one 5 m cell, blurred by the block mean: the 1 m runs are the
+  check of what the burns do locally.
+
+**1 m results** (the box; 10.1 M cells, 208,674 steps at about 0.1 s, 56-60 min of simulation a run on the GPU,
+about 1 h 10 min with loading; mass error 10 m3 in 4.87 Mm3). Each 1 m run takes its inflows from the 5 m run of the
+same DEM; the water added (rain + inflows) agrees between the three runs to 0.02 %.
+
+| | raw | honest | burned |
+|---|---|---|---|
+| volume out of the box by 6 h (of 4.87 Mm3 added) | 3.55 Mm3 | 3.55 Mm3 | 3.83 Mm3 |
+| volume in the box at 6 h | 1.317 Mm3 | 1.318 Mm3 | 1.042 Mm3 |
+| area deeper than 0.1 / 0.3 / 1 m (km2) | 1.57 / 1.10 / 0.42 | same | 1.43 / 0.97 / 0.28 |
+
+- At 1 m the burns act much more strongly than at 5 m: about 275,000 m3 that stands behind road embankments on the
+  raw DEM drains out (5.7 % of the water added; 90,000 m3 over the whole catchment at 5 m). The peak water level
+  falls by more than 0.1 m over 0.49 km2 and rises by more than 0.1 m over 0.035 km2 (downstream of burns, mostly
+  below acb07891).
+- Upstream level at the 23 open-channel burns (22 with levels; 556208c6 lies south of the box): 17 fall by more
+  than 0.1 m (median -0.51 m; 62404f49 -3.4 m, 38ab3af2 -3.1 m, f0fc19ea -2.4 m, 28f8d5c8 -2.0 m, 746e33b9 -1.5 m,
+  5aad19e3 -1.4 m), 1 rises (30ee0be6 +0.76 m, downstream of the burn at 7274a7da). The head across the road falls,
+  e.g. 3.8 to 0.4 m, 4.3 to 0.6 m, 3.4 to 0.8 m, 2.9 to 0.1 m; at 28f8d5c8 (4.5 to 2.4 m) and ad851836 (5.1 to 4.9 m)
+  much of it remains. f0fc19ea changes little at 5 m (-0.08 m) and by -2.4 m at 1 m: the 5 m block mean misses it.
+- Unburned structures: 9 change by more than 0.1 m, all with the burns (honest: none). f80faec0 (drain, +0.75 m) is
+  3 m from 30ee0be6: the same crossing recorded twice, once on an open channel (burned) and once on a drain (not);
+  a case for step 2 (each channel once). The rest fall by 0.14-0.40 m with the level of the flat.
+- Honest against raw: 1,819 cells (0.002 km2) differ by more than 0.1 m; no structure's level changes. The hillside
+  bridges whose decks matter at 5 m lie south of the box.
+
+**Matt's review (10 Dec).** The results are good and the burned DEM makes exactly the changes expected; no rerun with
+a 3 m burn width. To keep in mind: the structures and channels vector layers will matter when the elevation data are
+post-processed into a model grid, so that a burn is handled appropriately at the model's resolution (a burn narrower
+than a cell is diluted by a cell mean, as f0fc19ea shows at 5 m). The products must therefore carry the burn's
+geometry and attributes (structure, cutline, width, inverts), not only the burned raster.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
