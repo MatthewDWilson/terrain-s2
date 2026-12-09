@@ -2908,6 +2908,31 @@ it otherwise takes the system Python, without pya5):
   behind road embankments. A 4-7 m burn is about one 5 m cell, blurred by the block mean: the 1 m runs are the
   check of what the burns do locally.
 
+**1 m results** (the box; 10.1 M cells, 208,674 steps at about 0.1 s, 56-60 min of simulation a run on the GPU,
+about 1 h 10 min with loading; mass error 10 m3 in 4.87 Mm3). Each 1 m run takes its inflows from the 5 m run of the
+same DEM; the water added (rain + inflows) agrees between the three runs to 0.02 %.
+
+| | raw | honest | burned |
+|---|---|---|---|
+| volume out of the box by 6 h (of 4.87 Mm3 added) | 3.55 Mm3 | 3.55 Mm3 | 3.83 Mm3 |
+| volume in the box at 6 h | 1.317 Mm3 | 1.318 Mm3 | 1.042 Mm3 |
+| area deeper than 0.1 / 0.3 / 1 m (km2) | 1.57 / 1.10 / 0.42 | same | 1.43 / 0.97 / 0.28 |
+
+- At 1 m the burns act much more strongly than at 5 m: about 275,000 m3 that stands behind road embankments on the
+  raw DEM drains out (5.7 % of the water added; 90,000 m3 over the whole catchment at 5 m). The peak water level
+  falls by more than 0.1 m over 0.49 km2 and rises by more than 0.1 m over 0.035 km2 (downstream of burns, mostly
+  below acb07891).
+- Upstream level at the 23 open-channel burns (22 with levels; 556208c6 lies south of the box): 17 fall by more
+  than 0.1 m (median -0.51 m; 62404f49 -3.4 m, 38ab3af2 -3.1 m, f0fc19ea -2.4 m, 28f8d5c8 -2.0 m, 746e33b9 -1.5 m,
+  5aad19e3 -1.4 m), 1 rises (30ee0be6 +0.76 m, downstream of the burn at 7274a7da). The head across the road falls,
+  e.g. 3.8 to 0.4 m, 4.3 to 0.6 m, 3.4 to 0.8 m, 2.9 to 0.1 m; at 28f8d5c8 (4.5 to 2.4 m) and ad851836 (5.1 to 4.9 m)
+  much of it remains. f0fc19ea changes little at 5 m (-0.08 m) and by -2.4 m at 1 m: the 5 m block mean misses it.
+- Unburned structures: 9 change by more than 0.1 m, all with the burns (honest: none). f80faec0 (drain, +0.75 m) is
+  3 m from 30ee0be6: the same crossing recorded twice, once on an open channel (burned) and once on a drain (not);
+  a case for step 2 (each channel once). The rest fall by 0.14-0.40 m with the level of the flat.
+- Honest against raw: 1,819 cells (0.002 km2) differ by more than 0.1 m; no structure's level changes. The hillside
+  bridges whose decks matter at 5 m lie south of the box.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
