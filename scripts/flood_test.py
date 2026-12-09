@@ -62,12 +62,12 @@ def prep(cdir, k, box, variants):
         print(out / name, z.shape, int(np.isfinite(z).sum()), "cells with data")
 
 
-def inflows(h5, box, outdir, tag, min_peak=0.05, inset_m=10.0):
+def inflows(h5, box, outdir, tag, min_peak=0.05, inset_m=10.0, share=0.1):
     """Hydrographs entering the box ``(x0, y0, x1, y1)`` (NZTM) in a coarser run: on each side, the cells whose
     centres lie within one cell inside the edge, inward discharge per cell ``h * v.n * dx`` (negative counted as
     0), grouped into runs of cells with any inflow (gaps of up to 2 cells joined). Each group whose peak exceeds
-    ``min_peak`` m3/s becomes ``<outdir>/inflow_<tag>_<k>.csv`` (``t_s,Q_m3s``) at its largest cell, ``inset_m``
-    inside the edge; returns ``[(lat, lon, csv, peak)]`` and the peak and volume of the groups left out."""
+    ``min_peak`` m3/s becomes hydrographs ``<outdir>/inflow_<tag>_<k>.csv`` (``t_s,Q_m3s``), one per main cell (peak
+    at least ``share`` of the group's largest; the group's total kept), ``inset_m`` inside the edge; returns ``[(lat, lon, csv, peak)]`` and the peak and volume of the groups left out."""
     import h5py
     from pyproj import Transformer
     with h5py.File(h5, "r") as f:
@@ -113,16 +113,22 @@ def inflows(h5, box, outdir, tag, min_peak=0.05, inset_m=10.0):
                 left_peak = max(left_peak, float(Q.max()))
                 left_vol += float(((Q[1:] + Q[:-1]) / 2 * np.diff(t)).sum())
                 continue
-            best = g[int(np.argmax(q[:, g].max(axis=0)))]
-            px, py = place(float(along[idx[best]]))
-            lo, la = back.transform(px, py)
-            csv = Path(outdir) / f"inflow_{tag}_{k}.csv"
-            with open(csv, "w") as fh:
-                fh.write("t_s,Q_m3s\n")
-                for tt, qq in zip(t, Q):
-                    fh.write(f"{tt:.1f},{qq:.4f}\n")
-            out.append((la, lo, str(csv), float(Q.max()), name))
-            k += 1
+            # spread over the group's main cells (peak >= share of the largest), so a fine grid does not get the
+            # whole flow in one cell; the rest of the group's flow goes to them pro rata, frame by frame
+            pk = q[:, g].max(axis=0)
+            main = [c for c, p in zip(g, pk) if p >= share * pk.max()]
+            qm = q[:, main]
+            scale = np.divide(Q, qm.sum(axis=1), out=np.zeros_like(Q), where=qm.sum(axis=1) > 0)
+            for c, col in zip(main, (qm * scale[:, None]).T):
+                px, py = place(float(along[idx[c]]))
+                lo, la = back.transform(px, py)
+                csv = Path(outdir) / f"inflow_{tag}_{k}.csv"
+                with open(csv, "w") as fh:
+                    fh.write("t_s,Q_m3s\n")
+                    for tt, qq in zip(t, col):
+                        fh.write(f"{tt:.1f},{qq:.4f}\n")
+                out.append((la, lo, str(csv), float(col.max()), name))
+                k += 1
     return out, left_peak, left_vol
 
 
