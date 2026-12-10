@@ -3150,6 +3150,37 @@ imagery part of step 5 (open water, the active braid) is still to come.
 - Known: 4 / 19 / 81 lines cross themselves after the reconnection (an end moved behind its line's last vertex); the
   braidplain extents are ragged where the bed is not bounded (review layer only). Stage A 1.5, 2.4, 10.0 min.
 
+### Six new review catchments (10-11 Dec)
+
+Matt approved six catchments not used in training, with full LiDAR cover, for review before a national run: Ōtaki
+(2380), Kaikokopu Canal (2881), Avon/Ōtākaro (1546), Waitaha (1580), Kaupokonui (2638), Waipu (3961). 107 tiles, stage
+C and B with `network_v2` from `main` into `runs_v2` (1 h 18 min; one tile failed, fixed below), then stage A with the
+step 5 centrelines from `stage2/centrelines` (4-15 min each). All in `catchments/<name>_<id>/network_a.gpkg`.
+
+| | Ōtaki | Kaikokopu | Avon | Waitaha | Kaupokonui | Waipu |
+|---|---|---|---|---|---|---|
+| network km in catchment | 1632 | 804 | 601 | 1266 | 680 | 1192 |
+| river / stream / drain / flow path km | 161/1535/37/142 | 18/681/135/133 | 83/101/244/326 | 94/658/177/358 | 36/586/63/138 | 82/841/134/186 |
+| channel centre km (median shift m) | 606 (2.0) | 680 (1.2) | 390 (0.8) | 632 (1.6) | 687 (1.4) | 729 (1.3) |
+| braidplain centre km | 11.1 | 0 | 22.5 | 13.3 | 0 | 1.5 |
+| structures / crossings | 262/290 | 308/354 | 1555/1867 | 133/186 | 201/243 | 543/632 |
+| catchment | MfE (LiDAR failed) | MfE (LiDAR failed) | MfE (LiDAR failed) | LiDAR, IoU 0.98 | LiDAR, IoU 0.93 | LiDAR, IoU 0.95 |
+
+Found in the checks (for Matt's review):
+
+- **Catchment from the LiDAR failed at three sites** (MfE's polygon kept, as designed): Ōtaki, the OSM exit snapped to
+  Sheridan Creek 20 m from the river's mouth (337 km²), giving 0.005 km²; Kaikokopu, two LiDAR mouths (117 and
+  49 km²; 166 km² together, MfE 177) and the 49 km² Pokopoko Stream mouth chosen (IoU 0.28); Avon, no DEM at the
+  exit (the estuary). The routed network still drains the whole MfE area to the one outlet (largest upstream area
+  343, 177 and 166 km²).
+- **Kaikokopu:** nothing in the network reaches the 117 km² LiDAR mouth; all 177 km² go to the Pokopoko outlet.
+  Either the canal is controlled that way or routing joins the two systems.
+- **Avon:** urban: flow paths 326 of 601 km; 53 km of evidence-free flow paths carry more than 5 km² (up to
+  154 km²) across western Christchurch, where the drainage is piped. The braidplain centre (22.5 km) is the
+  Waimakariri in the overlap band, correctly braided.
+- **False braiding at Waipu:** 1.4 km of the Waihoihoi River (22 km²; 4-5 "threads", probably floodplain drains).
+  Ōtaki (lower river) and Waitaha braiding is real.
+
 ### Fix: a tile with no crossing in its AOI (11 Dec)
 
 Stage C failed on `BX24_10000_0104` (in the 500 m band of the Avon/Ōtākaro review catchment, mostly sea: 17 reaches,
