@@ -189,14 +189,15 @@ def runs(d, ind, min_m):
     changed = True
     while changed and len(out) > 1:
         changed = False
-        for j, r in enumerate(out):
-            if r[1] - r[0] < min_m:
-                nb = j - 1 if j > 0 else j + 1
-                a, b = sorted((j, nb))
-                out[a] = [out[a][0], out[b][1], out[nb][2]]
-                del out[b]
-                changed = True
-                break
+        ln = [r[1] - r[0] for r in out]
+        j = int(np.argmin(ln))                          # the shortest run first, into its longer neighbour
+        if ln[j] < min_m:
+            nbs = [x for x in (j - 1, j + 1) if 0 <= x < len(out)]
+            nb = max(nbs, key=lambda x: ln[x])
+            a, b = sorted((j, nb))
+            out[a] = [out[a][0], out[b][1], out[nb][2]]
+            del out[b]
+            changed = True
         k = 0
         while k < len(out) - 1:                         # neighbours with the same flag become one run
             if out[k][2] == out[k + 1][2]:

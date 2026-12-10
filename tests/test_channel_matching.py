@@ -131,3 +131,7 @@ def test_runs_merge_short():
     d = np.arange(0, 101, 2.0)
     ind = np.r_[np.zeros(20, bool), np.ones(5, bool), np.zeros(26, bool)]   # a 10 m matched blip
     assert M.runs(d, ind, 20.0) == [(0.0, 100.0, False)]
+    # a short line mostly matched, short unmatched runs at both ends and in the middle: matched whole
+    d = np.arange(0, 29, 1.0)
+    ind = np.r_[np.zeros(4, bool), np.ones(9, bool), np.zeros(3, bool), np.ones(9, bool), np.zeros(4, bool)]
+    assert M.runs(d, ind, 20.0) == [(0.0, 28.0, True)]
