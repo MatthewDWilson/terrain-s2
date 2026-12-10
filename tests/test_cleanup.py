@@ -105,3 +105,17 @@ def test_minor_sweep(tmp_path):
     run, _ = _run(tmp_path, reaches)
     sw = {(r["width_m"], r["depth_m"]): r["removed_km"] for r in B.minor_sweep(run, AOI)}
     assert sw[(1.0, 0.2)] == 0.0 and sw[(1.5, 0.2)] == 0.03 and sw[(1.0, 0.3)] == 0.03
+
+
+def test_stage_b_tile_without_channels(tmp_path):
+    """A run with no channels layer (a tile at sea, runs_v2 BX24_10000_0104, 11 Dec) is recorded with no reaches."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("stage_b", Path(__file__).resolve().parents[1] / "scripts" / "stage_b.py")
+    SB = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(SB)
+    run = tmp_path / "runs" / "T1"
+    run.mkdir(parents=True)
+    gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10)], crs=2193).to_file(run / "network.gpkg", layer="floodplain")
+    s = SB.one(("T1", tmp_path / "runs", tmp_path / "bundles", None, False))
+    assert s == dict(tile="T1", reaches=0)
