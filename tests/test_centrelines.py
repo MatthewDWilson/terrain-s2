@@ -55,6 +55,32 @@ def test_a_braided_line_moves_to_the_centre_of_the_braidplain():
     assert rep["braided"] == 1
 
 
+def test_a_braided_river_in_pieces_with_a_thalweg_crossing_the_bed():
+    """Three pieces: along one side of the bed, across it at a sharp turn, then along the other side (as the Ashley's
+    line did); the new line is near the middle, not much longer than the bed, and the pieces still join."""
+    pieces = [L([(0, -150), (1500, -150)]), L([(1500, -150), (1520, 120)]), L([(1520, 120), (3000, 120)])]
+    new, att, ext, rep = CL.centrelines(pieces, ["river"] * 3, [10.0] * 3, [np.nan] * 3, _sampler(_braided), {})
+    assert att["braided"].all()
+    for g in new:
+        xy = np.array(g.coords)
+        inner = (xy[:, 0] > 300) & (xy[:, 0] < 2700)
+        assert np.abs(xy[inner, 1]).max() < 10.0
+    assert Point(new[0].coords[-1]).distance(Point(new[1].coords[0])) < 1e-6
+    assert Point(new[1].coords[-1]).distance(Point(new[2].coords[0])) < 1e-6
+    assert sum(g.length for g in new) < 3000 * 1.05
+    assert len(ext) == 3
+
+
+def test_chains_join_lines_end_to_end_and_stop_at_junctions():
+    a, b = L([(0, 0), (10, 0)]), L([(20, 0), (10, 0)])                # b drawn the other way
+    c, d = L([(20, 0), (30, 5)]), L([(20, 0), (30, -5)])                # a junction at (20, 0)
+    ch = CL._chains([a, b, c, d], [0, 1, 2, 3], 0.5)
+    assert sorted(len(x) for x in ch) == [1, 1, 2]
+    two = [x for x in ch if len(x) == 2][0]
+    assert {i for i, _ in two} == {0, 1}
+    assert dict(two)[1] != dict(two)[0]                                 # b reversed relative to a
+
+
 def test_a_single_river_on_a_wide_floodplain_is_not_braided():
     g = L([(0, 3), (1000, 3)])
     new, att, ext, rep = CL.centrelines([g], ["river"], [np.nan], [np.nan], _sampler(_floodplain_river), {})
