@@ -45,3 +45,23 @@ def test_scored_crossings_and_records(tmp_path):
     assert s.iloc[0].recorded and s.iloc[0].record == "wdc_culverts:a"           # "other" is not a register source
     assert s.p_structure.iloc[:len(c0)].between(0, 1).all() and res.info["scored"]["added_records"] == 1
     assert gpd.read_file(d / "scored" / "network.gpkg", layer="crossings").shape == s.shape
+
+
+def test_no_crossings_in_the_tile(tmp_path):
+    """A tile with no crossing inside its AOI (a tile at sea, runs_v2 BX24_10000_0104, 11 Dec) is scored as empty."""
+    from shapely.geometry import box
+    d = _write(tmp_path)
+    x0, y0, x1, y1 = gpd.read_file(d / "aoi.geojson").total_bounds
+    crs = gpd.read_file(d / "aoi.geojson").crs                # the AOI without the scene's two crossings: the same
+    holes = [box(x - 10, y - 10, x + 10, y + 10) for x, y in ((x0 + 346.5, y0 + 98.5), (x0 + 93.5, y0 + 111.5))]
+    aoi = box(x0, y0, x1, y1).difference(holes[0]).difference(holes[1])          # window and channels, no crossing
+    gpd.GeoDataFrame(geometry=[aoi], crs=crs).to_file(d / "aoi.geojson")
+    (tmp_path / "m").mkdir()
+    with open(tmp_path / "m" / "model.pkl", "wb") as f:
+        pickle.dump(dict(structure=None, bridge=None, features=["a"], meta=dict(name="t", code="c")), f)
+    res = network(d / "dem.tif", d / "dsm.tif", d / "aoi.geojson", out=d / "out", buffer=50.0,
+                  rasters="none", device="cpu", crossing_model=tmp_path / "m", record_sources=[])
+    s = res.layers["crossings"]
+    assert len(s) == 0 and {"p_structure", "p_bridge", "recorded"} <= set(s.columns)
+    assert res.info["scored"]["model"] is None and res.info["scored"]["added_records"] == 0
+    assert len(gpd.read_file(d / "out" / "network.gpkg", layer="crossings")) == 0
