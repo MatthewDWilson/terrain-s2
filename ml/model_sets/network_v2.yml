@@ -20,3 +20,5 @@ stage_a:
   refine_catchment: true        # the catchment from the LiDAR (stage A v4, 3 Dec); MfE's polygon kept by the guards
   presence_threshold: null      # the model's own: the stricter 0.258 halved catchment 655's network and lost its
                                 # first-order channels (5 Nov); the lenient one looked reasonable on both sites
+  added_threshold: f1           # but a detected reach is *added* where the network has no channel only at the
+                                # stricter 0.258 (threshold_f1_recorded; Matt, 10 Dec: over-detection the greater risk)

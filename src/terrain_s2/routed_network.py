@@ -79,7 +79,7 @@ DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_p=0.5, breach_max_m=200.0, gap_
                 presence_model=None, presence_threshold=None, xs_step_m=20.0, xs_half_m=15.0,
                 road_prior=0.05, join_max_m=60.0, min_piece_m=20.0, river_min_m2=5.0e7, tier_p=dict(high=0.8,
                 medium=0.5, low=0.2, recorded=1.0), crossing_search_m=25.0, cut_margin_m=10.0, cut_road_m=15.0,
-                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1, match=True)
+                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1, match=True, added_threshold="f1")
 NODATA = -9999.0
 RANK = dict(drain=0, stream=1, river=2)
 
@@ -930,8 +930,28 @@ def presence_evidence(R, runs, P, log=print):
             X = CPm.features(sub, Path(runs) / str(t) / "channel_prob.tif" if t is not None else None)
             p[R.index.get_indexer(idx)] = CPm.predict(M, X)
         thr = float(P["presence_threshold"]) if P.get("presence_threshold") is not None else float(M.get("threshold", 0.5))
-        return p, thr, dict(source="model", model=str(f), threshold=thr, model_threshold=M.get("threshold"))
+        f1 = None
+        rep = f.with_name("report.json")
+        if rep.exists():
+            f1 = (json.loads(rep.read_text()).get("threshold_f1_recorded") or {}).get("threshold")
+        return p, thr, dict(source="model", model=str(f), threshold=thr, model_threshold=M.get("threshold"),
+                            threshold_f1_recorded=f1)
     return reach_evidence(R, prob_files), P["keep_p"], dict(source="hand-set", threshold=P["keep_p"])
+
+
+def added_threshold(thr, info, P):
+    """The threshold a detected reach must reach to be *added* where the network has no channel (option B; Matt,
+    10 Dec: over-detection is the greater risk): ``added_threshold`` a number, ``"f1"`` the presence model's
+    out-of-fold threshold that best separates recorded reaches (``threshold_f1_recorded``; 0.258), or ``None`` the
+    evidence threshold itself; never below the evidence threshold."""
+    a = P.get("added_threshold")
+    if a is None:
+        return thr
+    if a == "f1":
+        a = info.get("threshold_f1_recorded")
+        if a is None:
+            return thr
+    return max(float(a), thr)
 
 
 def evidence_runs(d, ind, P):
@@ -1122,8 +1142,12 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     prob_files = [Path(runs) / t / "channel_prob.tif" for t in tiles]
     dem_files = [Path(bundles) / t / "dem.tif" for t in tiles]
     ev, thr, ev_info = presence_evidence(R, runs, P) if len(R) else (np.zeros(0), P["keep_p"], dict(source="none"))
+    thr_add = added_threshold(thr, ev_info, P)
+    ev_info["threshold_added"] = thr_add
     log(f"{len(tiles)} tiles; {len(R)} stage B pieces ({R.length.sum() / 1000:.1f} km); {len(cross)} crossing candidates;"
-        f" evidence {ev_info['source']}, threshold {thr:.3f}")
+        f" evidence {ev_info['source']}, threshold {thr:.3f} (added reaches {thr_add:.3f})")
+    sampler = CP.DemSampler(tiles, cores, bundles)
+    zf = sampler if P["match_bed"] else None
     sea, areas, wlines, council = [], [], [], []
     for t in tiles:
         g = G.load(Path(bundles) / t / "context.gpkg", tuple(cores[t].buffer(500).bounds))
@@ -1270,7 +1294,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         rank[np.lexsort((-Mp.length.to_numpy(), -Mp.mapped_class.map(RANK).fillna(0).to_numpy(),
                          (Mp.mapped_source != "osm").to_numpy()))] = np.arange(len(Mp))
         parts, mm = CM.unmatched_parts(Mp.geometry, list(N.geometry) + list(Mp.geometry), P, src_rank=rank,
-                                       tgt_rank=np.r_[np.full(len(N), -1), rank])
+                                       tgt_rank=np.r_[np.full(len(N), -1), rank], zfun=zf)
         for i, g in parts:
             if g.length >= P["split_min_m"]:
                 r = Mp.iloc[i]
@@ -1298,16 +1322,20 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     joins, attempts, detected = [], [], []
     if len(R) and len(N):
         if P["match"]:
-            c0 = np.flatnonzero((ev >= thr) & R.intersects(catchment).to_numpy())
+            inside = R.intersects(catchment).to_numpy()
+            c0 = np.flatnonzero((ev >= thr_add) & inside)
             Rg = R.geometry.to_numpy()[c0]
             rank = np.empty(len(c0), int)
             rank[np.lexsort((-R.length.to_numpy()[c0], -ev[c0]))] = np.arange(len(c0))
             fixed_t = list(N.geometry) + [x["geometry"] for x in added]
             parts, mm = CM.unmatched_parts(Rg, fixed_t + list(Rg), P, src_rank=rank,
-                                           tgt_rank=np.r_[np.full(len(fixed_t), -1), rank])
+                                           tgt_rank=np.r_[np.full(len(fixed_t), -1), rank], zfun=zf)
             cand = np.array([c0[i] for i, _ in parts], int)
             geoms = [g for _, g in parts]
-            match_rep["detected"] = dict(km=round(float(R.length.to_numpy()[c0].sum()) / 1000, 3),
+            match_rep["detected"] = dict(threshold=round(float(thr_add), 4),
+                                         below_km=round(float(R.length.to_numpy()[(ev >= thr) & (ev < thr_add) &
+                                                                                   inside].sum()) / 1000, 3),
+                                         km=round(float(R.length.to_numpy()[c0].sum()) / 1000, 3),
                                          matched_km=round(float(mm.sum()) / 1000, 3),
                                          unmatched_km=round(sum(g.length for g in geoms) / 1000, 3))
         else:
@@ -1382,7 +1410,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         srcs = dict(osm=Mp[Mp.mapped_source == "osm"] if len(Mp) else Mp,
                     council=Mp[Mp.mapped_source == "council"] if len(Mp) else Mp,
                     detected=R[ev >= thr] if len(R) else R)
-        sh = CM.source_shares(N.geometry, {k: v.geometry.to_numpy() if len(v) else [] for k, v in srcs.items()}, P)
+        sh = CM.source_shares(N.geometry, {k: v.geometry.to_numpy() if len(v) else [] for k, v in srcs.items()}, P,
+                              zfun=zf)
         for k, (share, _) in sh.items():
             N[f"{k}_share"] = np.round(share, 3)
         N["mapped_by"] = ["+".join(k for k in ("osm", "council") if sh[k][0][i] >= 0.5) for i in range(len(N))]
@@ -1397,7 +1426,6 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     # kept; then width and depth (stage B's where a detected reach runs along, else cross-sections) and the bed, bank
     # and hydro-flattening attributes, all on the smoothed lines
     N["reach_id"] = np.arange(len(N))
-    sampler = CP.DemSampler(tiles, cores, bundles)
     N_raw, Mp_raw, smooth_rep = None, None, {}
     if P["smooth"] and len(N):
         N_raw = N[["reach_id", "class_v2", "channel_source", "geometry"]].copy()

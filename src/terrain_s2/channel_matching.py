@@ -11,6 +11,13 @@ then both went in: an OSM line clipped differently in two tiles' context, counci
   ``match_dir_m`` (stage B's reaches follow the 1 m raster in steps: over +-1 m their direction differed from the
   routed line beside them by 30 degrees at the median, SH12); a line shorter than that has no direction worth
   testing and is matched on distance alone.
+- **The same bed** (``zfun``, a DEM sampler; Matt, 10 Dec: at the Saltwater and Stony Creek confluence, Ashley 655,
+  beds 15-25 m wide between stopbanks carried detected and council lines 8-12 m from the routed line, each kept as a
+  channel of its own). Beyond ``match_dist_m`` and up to ``match_bed_max_m``, a sample also matches the nearest
+  target running the same way when both lie in one bed on the 1 m DEM (``same_bed``): no ground between them more
+  than ``match_bed_rise_m`` above the higher of the two, and a bank (``match_bed_bank_m``) within
+  ``match_bed_search_m`` outside each. Two lines in one bed, whatever its width, but not two drains with a paddock or
+  a road between them, nor two lines on an open slope or plain.
 - **Priority** (``src_rank`` / ``tgt_rank``): within one set of lines (the mapped lines, say), a line is matched
   only against lines ranked before it, so of two copies the first is kept: OSM first (OSM primacy, Matt 10 Dec),
   rivers before streams before drains, longer first, then council lines.
@@ -28,7 +35,8 @@ from __future__ import annotations
 import numpy as np
 
 DEFAULTS = dict(match_dist_m=6.0, match_angle_deg=30.0, match_dir_m=10.0, match_step_m=2.0, match_min_m=20.0,
-                fragment_min_m=20.0, end_tol_m=1.0)
+                fragment_min_m=20.0, end_tol_m=1.0, match_bed=True, match_bed_max_m=25.0, match_bed_rise_m=0.25,
+                match_bed_step_m=1.0, match_bed_search_m=10.0, match_bed_bank_m=0.3)
 
 
 def _arr(geoms):
@@ -60,16 +68,55 @@ def _unit(v):
     return out
 
 
-def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=False):
+def same_bed(a, b, zfun, P=None):
+    """For point pairs ``a`` -> ``b`` ((n, 2) arrays): True where both lie in one bed. On the profile through them
+    (every ``match_bed_step_m``): no ground between them stands more than ``match_bed_rise_m`` above the higher of
+    the two, and on both sides, within ``match_bed_search_m`` beyond them, the ground rises at least
+    ``match_bed_bank_m`` above it (a bank either side: two lines on an open slope or plain are not one bed). False
+    where the DEM between them is missing."""
+    P = dict(DEFAULTS, **(P or {}))
+    a = np.asarray(a, float).reshape(-1, 2)
+    b = np.asarray(b, float).reshape(-1, 2)
+    if not len(a):
+        return np.zeros(0, bool)
+    step, e = P["match_bed_step_m"], P["match_bed_search_m"]
+    L = np.hypot(*(b - a).T)
+    u = np.divide(b - a, L[:, None], out=np.zeros_like(a), where=L[:, None] > 0)
+    m = max(int(np.ceil(e / step)), 1)
+    out_t = np.arange(1, m + 1) * (e / m)
+    n = np.maximum(np.ceil(L / step).astype(int), 1) + 1
+    ts = [np.r_[-out_t[::-1], np.linspace(0.0, l_, k_), l_ + out_t] for l_, k_ in zip(L, n)]
+    cnt = np.array([len(t) for t in ts])
+    k = np.repeat(np.arange(len(a)), cnt)
+    t = np.concatenate(ts)
+    z = zfun(a[k] + u[k] * t[:, None])
+    s0 = np.r_[0, np.cumsum(cnt)[:-1]]                 # outer a: s0 .. s0+m-1; inner: i0 .. i1; outer b: i1+1 ..
+    i0 = s0 + m
+    i1 = i0 + n - 1
+    fin = np.isfinite(z)
+    zf = np.where(fin, z, -np.inf)
+    inner_bad = np.array([not fin[p:q + 1].all() for p, q in zip(i0, i1)])
+    ref = np.maximum(zf[i0], zf[i1])
+    inner_max = np.array([zf[p:q + 1].max() for p, q in zip(i0, i1)])
+    bank_a = np.array([zf[p:p + m].max() for p in s0])
+    bank_b = np.array([zf[q + 1:q + 1 + m].max() for q in i1])
+    bank = P["match_bed_bank_m"]
+    with np.errstate(invalid="ignore"):                  # -inf - -inf where the DEM is missing: inner_bad anyway
+        return ~inner_bad &(inner_max - ref <= P["match_bed_rise_m"]) & (bank_a >= ref + bank) & (bank_b >= ref + bank)
+
+
+def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=False, zfun=None):
     """Which samples of ``geoms`` run along a target line.
 
     Returns ``owner`` (line index), ``d`` (m along), ``matched`` (bool) and ``which`` (the target matched, -1 if
     none). With ``src_rank`` and ``tgt_rank``, a sample may match only a target ranked before its line; ``same``:
-    the targets are the lines themselves (a line never matches itself)."""
+    the targets are the lines themselves (a line never matches itself); ``zfun`` (xy -> DEM height): samples beyond
+    ``match_dist_m`` match in the same bed (``same_bed``), up to ``match_bed_max_m``."""
     import shapely
     from shapely import STRtree
     P = dict(DEFAULTS, **(P or {}))
     h = P["match_dir_m"] / 2.0
+    bed = zfun is not None and P["match_bed"] and P["match_bed_max_m"] > P["match_dist_m"]
     owner, d, xy, t = _samples(geoms, P["match_step_m"], h)
     short = (shapely.length(_arr(geoms)) < P["match_dir_m"])[owner] if len(owner) else np.zeros(0, bool)
     matched = np.zeros(len(owner), bool)
@@ -78,7 +125,8 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     if not len(owner) or not len(targets):
         return owner, d, matched, which
     pts = shapely.points(xy)
-    pi, tj = STRtree(targets).query(pts, predicate="dwithin", distance=P["match_dist_m"])
+    pi, tj = STRtree(targets).query(pts, predicate="dwithin",
+                                    distance=P["match_bed_max_m"] if bed else P["match_dist_m"])
     ok = np.ones(len(pi), bool)
     if same:
         ok &= owner[pi] != tj
@@ -96,15 +144,29 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     cos = np.abs((u * t[pi]).sum(1))
     good = ((cos >= np.cos(np.radians(P["match_angle_deg"]))) & (np.hypot(*u.T) > 0) & (np.hypot(*t[pi].T) > 0)) | \
         short[pi]
-    # the closest good target for each sample
+    # the closest good target for each sample, within match_dist_m
     dist = shapely.distance(tg, pts[pi])
+    near = dist <= P["match_dist_m"]
     order = np.lexsort((dist, pi))
-    pi_o, tj_o, g_o = pi[order], tj[order], good[order]
-    sel = g_o
+    pi_o, tj_o, g_o, n_o = pi[order], tj[order], good[order], near[order]
+    sel = g_o & n_o
     pi_g, tj_g = pi_o[sel], tj_o[sel]
     first = np.r_[True, pi_g[1:] != pi_g[:-1]] if len(pi_g) else np.zeros(0, bool)
     matched[pi_g[first]] = True
     which[pi_g[first]] = tj_g[first]
+    if bed:
+        # samples still unmatched: the closest good target beyond match_dist_m, if it lies in the same bed
+        sel = g_o & ~n_o & ~matched[pi_o]
+        k_ = np.flatnonzero(sel)
+        if len(k_):
+            pi_f = pi_o[k_]
+            first = np.r_[True, pi_f[1:] != pi_f[:-1]]
+            k_ = k_[first]
+            kk = order[k_]                                  # back to the unsorted pair index
+            q = shapely.get_coordinates(shapely.line_interpolate_point(tg[kk], s[kk]))
+            ok = same_bed(xy[pi[kk]], q, zfun, P)
+            matched[pi[kk][ok]] = True
+            which[pi[kk][ok]] = tj[kk][ok]
     return owner, d, matched, which
 
 
@@ -142,7 +204,7 @@ def runs(d, ind, min_m):
     return [tuple(r) for r in out]
 
 
-def unmatched_parts(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=False, attach=True):
+def unmatched_parts(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=False, attach=True, zfun=None):
     """The parts of each line with no match among ``targets`` (see ``match_samples``).
 
     Returns ``parts`` [(line index, geometry)] and ``matched_m`` (per line, the length matched). A part ending where
@@ -152,7 +214,8 @@ def unmatched_parts(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=F
     P = dict(DEFAULTS, **(P or {}))
     geoms = _arr(geoms)
     targets = _arr(targets)
-    owner, d, m, which = match_samples(geoms, targets, P, src_rank, tgt_rank, same)
+    owner, d, m, which = match_samples(geoms, targets, P, src_rank, tgt_rank, same, zfun)
+    reach = P["match_bed_max_m"] if (zfun is not None and P["match_bed"]) else P["match_dist_m"]
     parts, matched_m = [], np.zeros(len(geoms))
     starts = np.searchsorted(owner, np.arange(len(geoms) + 1))
     for i, g in enumerate(geoms):
@@ -179,21 +242,21 @@ def unmatched_parts(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=F
                     q = Point(cs[-1] if end else cs[0])
                     tg = targets[t]
                     p = tg.interpolate(tg.project(q))
-                    if 0.01 < p.distance(q) <= P["match_dist_m"]:
+                    if 0.01 < p.distance(q) <= reach:
                         cs = cs + [p.coords[0]] if end else [p.coords[0]] + cs
                 piece = LineString(cs)
             parts.append((i, piece))
     return parts, matched_m
 
 
-def source_shares(geoms, sources, P=None):
+def source_shares(geoms, sources, P=None, zfun=None):
     """For each line, per named source (``{name: targets}``), the share of its length along which that source runs,
     and the target it follows most (index, -1 if none)."""
     P = dict(DEFAULTS, **(P or {}))
     out = {}
     n = len(geoms)
     for name, tg in sources.items():
-        owner, d, m, which = match_samples(geoms, tg, P)
+        owner, d, m, which = match_samples(geoms, tg, P, zfun=zfun)
         cnt = np.bincount(owner, minlength=n).astype(float)
         hit = np.bincount(owner[m], minlength=n).astype(float)
         share = np.divide(hit, cnt, out=np.zeros(n), where=cnt > 0)

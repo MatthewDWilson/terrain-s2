@@ -60,6 +60,48 @@ def test_distance_and_angle_limits():
     assert sorted(i for i, _ in parts) == [0, 1]
 
 
+def _ground(beds, bank=None):
+    """A DEM function: 0 m in the beds (y ranges), 1 m elsewhere; ``bank`` (y range) raised 3 m."""
+    def z(xy):
+        y = np.asarray(xy, float)[:, 1]
+        out = np.ones(len(y))
+        for a, b in beds:
+            out[(y >= a) & (y <= b)] = 0.0
+        if bank is not None:
+            out[(y >= bank[0]) & (y <= bank[1])] = 3.0
+        return out
+    return z
+
+
+def test_same_bed_matches_across_a_wide_bed_only():
+    main = LineString([(0, 0), (200, 0)])
+    other = LineString([(0, 12), (200, 12)])                # 12 m away
+    trib = LineString([(100, 12), (100, 150)])               # a tributary across the bed: not along it
+    # one 20 m bed (y -4 to 16): the same channel; two beds with a paddock between (y 4 to 8): two channels
+    wide = _ground([(-4, 16)])
+    two = _ground([(-4, 4), (8, 16)])
+    assert M.unmatched_parts([other], [main], zfun=wide)[0] == []
+    assert [i for i, _ in M.unmatched_parts([other], [main], zfun=two)[0]] == [0]
+    assert [i for i, _ in M.unmatched_parts([other], [main])[0]] == [0]                 # no DEM: 6 m as before
+    assert [i for i, _ in M.unmatched_parts([trib], [main], zfun=wide)[0]] == [0]
+    # a stopbank between two lines in their own beds: not matched; beyond match_bed_max_m: not matched
+    assert [i for i, _ in M.unmatched_parts([other], [main], zfun=_ground([(-4, 16)], bank=(5, 7)))[0]] == [0]
+    far = LineString([(0, 30), (200, 30)])
+    assert [i for i, _ in M.unmatched_parts([far], [main], zfun=_ground([(-4, 40)]))[0]] == [0]
+
+
+def test_same_bed_profile():
+    z = _ground([(-4, 16)], bank=(5, 7))
+    a = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 8.0]])
+    b = np.array([[0.0, 4.0], [0.0, 12.0], [0.0, 12.0]])
+    assert M.same_bed(a, b, z).tolist() == [True, False, True]
+    assert M.same_bed(a[:1], b[:1], lambda xy: np.full(len(xy), np.nan)).tolist() == [False]
+    slope = lambda xy: 0.05 * np.asarray(xy, float)[:, 1]                   # an open slope: no bank on the low side
+    plain = lambda xy: np.zeros(len(xy))                                   # a plain: no bank at all
+    assert M.same_bed(a[1:2], b[1:2], slope).tolist() == [False]
+    assert M.same_bed(a[1:2], b[1:2], plain).tolist() == [False]
+
+
 def test_prune_fragments():
     main = LineString([(0, 0), (300, 0)])                   # routed: never removed
     stub = LineString([(50, 0), (50, 5)])                   # 5 m detected stub off main (an anchored end)
