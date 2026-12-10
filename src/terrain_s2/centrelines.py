@@ -25,7 +25,9 @@ each section's extent found on the 1 m DEM:
 - **Braids absorbed:** the braids are not mapped (Matt, 10 Dec): any other line, of any class, with at least
   ``braid_absorb_share`` of its length inside a braidplain (its extent buffered by ``braid_absorb_buffer_m``) is
   dropped (``absorbed``; stage A writes them as the layer ``braids``); the lines that met it are joined to the
-  nearest point of the braidplain centrelines.
+  nearest point of the braidplain centrelines. A braidplain centreline's loose end inside a braidplain is extended
+  to the nearest other braidplain centreline within ``braid_join_m`` (one river whose mapped pieces did not meet:
+  the Ashley's OSM pieces 12 and 18 m apart, 75 m once the braid between them was absorbed).
 - **Open channel** (every other line): sections ``cl_half_m`` either side (or the width + 10 m, up to
   ``cl_half_max_m``, widened x 3 once where fewer than ``cl_min_valid`` of them hold the channel), the bed the lowest
   point within ``cl_bed_m`` of the line, a bank top either side as in ``channel_product`` (the profile, having risen
@@ -56,7 +58,7 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
                 braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0,
                 braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2, braid_min_chain_m=300.0,
-                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0)
+                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -446,6 +448,7 @@ def centrelines(geoms, cls, widths, upa, sample, P):
     extents = [e for e in extents if moved[e["line"]]]
     raw = [g if g is not None and g.geom_type == "LineString" and not g.is_empty else None for g in geoms]
     new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"])
+    rep["braid_joins"] = _join_braided(new, moved & att["braided"], gone, plain, P) if plain is not None else 0
     for i, (c, nrm, lo, hi, valid, kind) in span.items():
         if valid.sum() < 2:
             continue
@@ -461,6 +464,36 @@ def centrelines(geoms, cls, widths, upa, sample, P):
                shift_median_m={k: round(float(np.median(att["centre_shift_m"][att["centreline"] == k])), 2)
                                for k in METHODS[:2] if (att["centreline"] == k).any()})
     return new, att, extents, rep
+
+
+def _join_braided(new, braided, gone, plain, P):
+    """A braided line's loose end inside a braidplain (no other line within ``cl_node_m``) is extended to the nearest
+    other braided line within ``braid_join_m``: one river, whose mapped pieces did not meet. In place; the count."""
+    from shapely.geometry import LineString, Point
+    bl = [i for i in np.flatnonzero(braided) if isinstance(new[i], LineString)]
+    kept = [i for i, g in enumerate(new) if isinstance(g, LineString) and not g.is_empty and not gone[i]]
+    joins = 0
+    for i in bl:
+        for e in (0, -1):
+            p = Point(new[i].coords[e])
+            if not plain.contains(p):
+                continue
+            if any(new[j].distance(p) <= P["cl_node_m"] for j in kept if j != i):
+                continue
+            best = None
+            for j in bl:
+                if j == i:
+                    continue
+                d = new[j].distance(p)
+                if d <= P["braid_join_m"] and (best is None or d < best[0]):
+                    best = (d, j)
+            if best is None:
+                continue
+            q = new[best[1]].interpolate(new[best[1]].project(p))
+            cs = [tuple(c[:2]) for c in new[i].coords]
+            new[i] = LineString([(q.x, q.y)] + cs if e == 0 else cs + [(q.x, q.y)])
+            joins += 1
+    return joins
 
 
 def _reconnect(lines, new, moved, tol, gone=None, braided=None):

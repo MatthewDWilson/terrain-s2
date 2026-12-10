@@ -92,6 +92,13 @@ def test_braids_inside_the_braidplain_are_absorbed_and_tributaries_rejoined():
     assert rep["absorbed"] == 1
 
 
+def test_mapped_pieces_of_a_braided_river_that_did_not_meet_are_joined():
+    a, b = L([(0, -150), (1400, -150)]), L([(1460, -150), (3000, -150)])     # 60 m apart in the bed
+    new, att, _, rep = CL.centrelines([a, b], ["river", "river"], [10.0] * 2, [np.nan] * 2, _sampler(_braided), {})
+    assert att["braided"].all() and rep["braid_joins"] == 1
+    assert min(Point(new[0].coords[-1]).distance(new[1]), Point(new[1].coords[0]).distance(new[0])) < 1e-6
+
+
 def test_a_single_river_on_a_wide_floodplain_is_not_braided():
     g = L([(0, 3), (1000, 3)])
     new, att, ext, rep = CL.centrelines([g], ["river"], [np.nan], [np.nan], _sampler(_floodplain_river), {})
