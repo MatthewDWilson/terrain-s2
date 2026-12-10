@@ -86,6 +86,11 @@ def test_same_bed_matches_across_a_wide_bed_only():
     assert [i for i, _ in M.unmatched_parts([trib], [main], zfun=wide)[0]] == [0]
     # a stopbank between two lines in their own beds: not matched; beyond match_bed_max_m: not matched
     assert [i for i, _ in M.unmatched_parts([other], [main], zfun=_ground([(-4, 16)], bank=(5, 7)))[0]] == [0]
+    # the nearest target behind a bank, the next one in the same bed: matched to that one
+    behind = LineString([(0, 20), (200, 20)])
+    z2 = _ground([(-4, 14), (19, 22)], bank=(15, 18))
+    o, d, m, w = M.match_samples([other], [behind, main], zfun=z2)
+    assert m.mean() > 0.9 and set(w[m].tolist()) == {1}
     far = LineString([(0, 30), (200, 30)])
     assert [i for i, _ in M.unmatched_parts([far], [main], zfun=_ground([(-4, 40)]))[0]] == [0]
 

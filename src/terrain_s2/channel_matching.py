@@ -13,8 +13,8 @@ then both went in: an OSM line clipped differently in two tiles' context, counci
   testing and is matched on distance alone.
 - **The same bed** (``zfun``, a DEM sampler; Matt, 10 Dec: at the Saltwater and Stony Creek confluence, Ashley 655,
   beds 15-25 m wide between stopbanks carried detected and council lines 8-12 m from the routed line, each kept as a
-  channel of its own). A sample with no match so far also matches the nearest target within ``match_bed_max_m``,
-  in any direction (council lines cross a confluence pool at their own angle), when both lie in one bed on the 1 m
+  channel of its own). A sample with no match so far also matches the nearest of its ``match_bed_tries`` nearest
+  targets within ``match_bed_max_m``, in any direction (council lines cross a confluence pool at their own angle), when both lie in one bed on the 1 m
   DEM (``same_bed``): heights within ``match_bed_dz_m``, no ground between them more than ``match_bed_rise_m`` above
   the higher, and a bank (``match_bed_bank_m``) within ``match_bed_search_m`` outside each. Two lines in one bed,
   whatever its width, but not two drains with a paddock or a road between them, a toe drain behind a stopbank, nor
@@ -37,7 +37,8 @@ import numpy as np
 
 DEFAULTS = dict(match_dist_m=6.0, match_angle_deg=30.0, match_dir_m=10.0, match_step_m=2.0, match_min_m=20.0,
                 fragment_min_m=20.0, end_tol_m=1.0, match_bed=True, match_bed_max_m=25.0, match_bed_rise_m=0.25,
-                match_bed_step_m=1.0, match_bed_search_m=20.0, match_bed_bank_m=0.3, match_bed_dz_m=0.5)
+                match_bed_step_m=1.0, match_bed_search_m=20.0, match_bed_bank_m=0.3, match_bed_dz_m=0.5,
+                match_bed_tries=3)
 
 
 def _arr(geoms):
@@ -160,17 +161,21 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     if bed:
         # samples still unmatched: the closest target (any direction: in a pool or a wide bed, lines cross it at any
         # angle), if it lies in the same bed
+        # (the match_bed_tries nearest, nearest first)
         sel = ~matched[pi_o]
         k_ = np.flatnonzero(sel)
         if len(k_):
             pi_f = pi_o[k_]
-            first = np.r_[True, pi_f[1:] != pi_f[:-1]]
-            k_ = k_[first]
+            new = np.r_[True, pi_f[1:] != pi_f[:-1]]
+            rank_in = np.arange(len(k_)) - np.maximum.accumulate(np.where(new, np.arange(len(k_)), 0))
+            k_ = k_[rank_in < P["match_bed_tries"]]
             kk = order[k_]                                  # back to the unsorted pair index
             q = shapely.get_coordinates(shapely.line_interpolate_point(tg[kk], s[kk]))
             ok = same_bed(xy[pi[kk]], q, zfun, P)
-            matched[pi[kk][ok]] = True
-            which[pi[kk][ok]] = tj[kk][ok]
+            for k2 in np.flatnonzero(ok):                   # nearest passing target first (kk is nearest first)
+                if not matched[pi[kk[k2]]]:
+                    matched[pi[kk[k2]]] = True
+                    which[pi[kk[k2]]] = tj[kk[k2]]
     return owner, d, matched, which
 
 
