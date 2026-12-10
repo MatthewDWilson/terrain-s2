@@ -1532,6 +1532,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     # to the centre of the braidplain, connections kept; the bed attributes above stay the thalweg's; the lines before
     # (``channels_thalweg``) and the extents (``centreline_extent``) kept for review
     cl_rep, N_thal, EXT, BR = {}, None, None, None
+    xs_reach = N.reach_id.to_numpy().copy()             # the cross-sections' lines, by position, before braids go
     if P["centreline"] and len(N):
         N_thal = N[["reach_id", "class_v2", "geometry"]].copy()
         geoms, cl_att, cl_ext, cl_rep = CLN.centrelines(list(N.geometry), N.class_v2.to_numpy(),
@@ -1627,7 +1628,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         if xs_rows:
             from shapely.geometry import LineString as _LS
             XS = pd.DataFrame(xs_rows)
-            XS["reach_id"] = N.reach_id.to_numpy()[XS.line.to_numpy()]
+            XS["reach_id"] = xs_reach[XS.line.to_numpy()]
             gpd.GeoDataFrame(XS.drop(columns=["line", "x0", "y0", "x1", "y1"]),
                              geometry=[_LS([(a, b), (c, d)]) for a, b, c, d in zip(XS.x0, XS.y0, XS.x1, XS.y1)],
                              crs=2193).to_file(f, layer="cross_sections", driver="GPKG")
