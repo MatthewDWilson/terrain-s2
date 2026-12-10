@@ -38,7 +38,9 @@ each section's extent found on the 1 m DEM:
 
 A line is moved only where at least ``cl_min_valid`` of its sections are valid; elsewhere along it the offset is
 interpolated from the valid ones. The centres (absolute positions) are smoothed along the line by a moving average
-over ``cl_smooth_m`` (``braid_smooth_m`` on braided lines); a moved line that loops on itself is left as it was.
+over ``cl_smooth_m`` (``braid_smooth_m`` on braided lines); a moved line that loops on itself, or an open channel's
+line that would be more than ``cl_max_stretch`` times as long as the thalweg (a zigzag: the 1 % of lines 1.4-1.5 times
+as long at the first run), is left as it was.
 **Connections are kept:** the ends meeting at a node move together (to the mean of the moved ends); a node on another
 line part-way (a tributary meeting it) goes to the nearest point of that line as drawn now (moved or not); a line
 that did not move is extended by a straight piece to its node's new position.
@@ -53,7 +55,7 @@ import numpy as np
 
 DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_step_m=2.0, cl_half_m=20.0,
                 cl_half_max_m=150.0, cl_bed_m=2.0, cl_bank_rise_m=0.1, cl_bank_run_m=3.0, cl_min_width_m=3.0,
-                cl_min_valid=0.5, cl_smooth_m=10.0, cl_node_m=0.5,
+                cl_min_valid=0.5, cl_smooth_m=20.0, cl_max_stretch=1.15, cl_node_m=0.5,
                 braid_classes=("river",), braid_min_area_m2=None, braid_step_m=10.0, braid_half_m=600.0,
                 braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
                 braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0,
@@ -433,6 +435,9 @@ def centrelines(geoms, cls, widths, upa, sample, P):
         if not valid.any() or valid.mean() < P["cl_min_valid"]:
             continue
         g, d = _centre_line(t, c, nrm, (lo + hi) / 2.0, valid, h)
+        if g.length > P["cl_max_stretch"] * lines[i].length:      # a centreline longer than the thalweg: zigzag
+            rep["stretched"] = rep.get("stretched", 0) + 1
+            continue
         span[i] = (c, nrm, lo, hi, valid, "channel")
         att["extent_width_m"][i] = float(np.median((hi - lo)[valid]))
         new[i], att["centre_shift_m"][i] = g, float(np.median(d))
