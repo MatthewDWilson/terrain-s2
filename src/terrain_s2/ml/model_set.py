@@ -72,7 +72,7 @@ def load(name_or_path, data_dir=None, check: bool = True) -> dict:
             p = Path(str(opts[k])).expanduser()
             opts[k] = str(p if p.is_absolute() else Path(data_dir) / p)
     for st in stages.values():                       # their model paths too
-        for k in ("presence_model",):
+        for k in ("presence_model", "class_model"):
             if st.get(k):
                 q = Path(str(st[k])).expanduser()
                 st[k] = str(q if q.is_absolute() else Path(data_dir) / q)

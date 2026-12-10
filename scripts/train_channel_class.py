@@ -6,7 +6,8 @@
 
 Each run needs stage B's ``network_b.gpkg`` and stage C's ``channel_prob.tif``; each bundle its ``dem.tif`` (relief),
 council lines (``labels.gpkg``, ``channels``, with ``class``) and OSM waterways. Cross-validated by council; the
-thresholds for stream and drain from the out-of-fold probabilities at ``--precision`` (default 0.8). Writes
+thresholds for stream and drain from the out-of-fold probabilities at ``--precision`` (default 0.85: at 0.8 the two
+thresholds nearly meet and almost nothing is left undecided; first run, 10 Dec), with the table at 0.8-0.95. Writes
 ``model.pkl``, ``report.json`` and ``rows.parquet`` (labelled rows, with the out-of-fold probability) to ``--out``.
 """
 import argparse
@@ -34,7 +35,7 @@ def main():
     ap.add_argument("--manifest", nargs="+", required=True)
     ap.add_argument("--runs", required=True)
     ap.add_argument("--bundles")
-    ap.add_argument("--precision", type=float, default=0.8)
+    ap.add_argument("--precision", type=float, default=0.85)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -72,6 +73,11 @@ def main():
                           correct=round(float(((cls == "stream") & y | (cls == "drain") & ~y).sum() /
                                               max(((cls == "stream") | (cls == "drain")).sum(), 1)), 4))
     rep["by_council"] = by
+    # the thresholds at other precision targets (the undecided band widens with the target)
+    y_l = (L.label == "stream").to_numpy()
+    ok = L.p_oof.notna().to_numpy()
+    rep["threshold_table"] = {str(tg): CC.thresholds(L.p_oof.to_numpy(float)[ok], y_l[ok], tg)[2]
+                              for tg in (0.8, 0.85, 0.9, 0.95)}
     # every reach, labelled or not: the class share the model would give (the deployed thresholds, full model)
     p_all = CC.predict(M, T)
     c_all = CC.classify(M, p_all)

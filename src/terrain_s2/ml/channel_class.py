@@ -33,7 +33,7 @@ CONTEXT = ("dens_200", "straight_200", "relief_25", "relief_75")
 FEATURES = tuple(f for f in CPm.FEATURES if not f.startswith("ml_class")) + CONTEXT
 NATURAL = ("stream", "river")
 ARTIFICIAL = ("drain", "ditch", "canal")
-DEFAULTS = dict(label_dist_m=5.0, label_share=0.5, precision_target=0.8, max_iter=300, learning_rate=0.05,
+DEFAULTS = dict(label_dist_m=5.0, label_share=0.5, precision_target=0.85, max_iter=300, learning_rate=0.05,
                 max_leaf_nodes=31, l2_regularization=1.0, seed=0, context_m=200.0, relief_step_m=10.0)
 
 

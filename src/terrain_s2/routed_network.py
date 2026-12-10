@@ -43,14 +43,19 @@ detected channels decide where it runs and how far up it goes:
    through a road a candidate opens). No fixed rise, gap or crossing distance.
    **Each channel once** (``match``, on; Matt, 10 Dec 2026; ``channel_matching``): the mapped lines the network
    misses and the detected reaches are added only where they match neither the network nor a line added before
-   them (within ``match_dist_m``, running the same way within ``match_angle_deg``; OSM before council, rivers before
-   streams before drains; detected reaches by evidence); loose chains of detected reaches and joins shorter than
-   ``fragment_min_m`` are dropped (layer ``fragments``); each line records the share of its length along which OSM,
-   council lines and detected reaches run (``osm_share``, ``council_share``, ``detected_share``, ``mapped_by``) and
-   the OSM name. ``match: false`` restores the 6 m additive rule.
-7. **Classes in order**: each segment's class from its evidence (OSM river areas and tags, the U-Net's class, the
-   stage B class), then made consistent downstream: nothing below a stream is a drain, nothing below a river less than
-   a river. Joined drains stay drains.
+   them (within ``match_dist_m``, running the same way within ``match_angle_deg``, or farther in the same bed on the
+   1 m DEM; OSM before council, rivers before streams before drains; detected reaches by evidence); loose chains of
+   detected reaches and joins shorter than ``fragment_min_m`` are dropped (layer ``fragments``); each line records
+   the share of its length along which OSM, council lines and detected reaches run (``osm_share``,
+   ``council_share``, ``detected_share``, ``mapped_by``) and the OSM name. ``match: false`` restores the 6 m
+   additive rule. A detected reach is *added* (where the network has no channel) only at ``added_threshold``
+   (option B, Matt 10 Dec: the presence model's ``threshold_f1_recorded``, 0.258), stricter than the evidence
+   threshold along routed segments.
+7. **Classes in order**: each segment's class from its evidence (OSM river areas and tags, council classes, the
+   stage B reaches' class), then made consistent downstream: nothing below a stream is a drain, nothing below a river
+   less than a river. With the class model (``class_model``; step 3, Matt 9-10 Dec: ``ml.channel_class``), the stage
+   B reaches' class is the model's (``stream`` or ``drain`` past its precision thresholds, else undecided) and a
+   channel without a class vote is ``flow path`` (``class_default``), not ``stream``. Joined drains stay drains.
 8. **Crossings** wherever the network meets a road, each with the nearest crossing candidate (its ``p_structure``,
    tier and distance) or none (``needs_structure``: the network passes a road no candidate explains).
 9. **The channel product** (``channel_product``, 8 Dec 2026; design §6.3): the lines (``channels`` and ``mapped``)
@@ -79,7 +84,8 @@ DEFAULTS = dict(res_m=5.0, burn_max_m=2.0, carve_p=0.5, breach_max_m=200.0, gap_
                 presence_model=None, presence_threshold=None, xs_step_m=20.0, xs_half_m=15.0,
                 road_prior=0.05, join_max_m=60.0, min_piece_m=20.0, river_min_m2=5.0e7, tier_p=dict(high=0.8,
                 medium=0.5, low=0.2, recorded=1.0), crossing_search_m=25.0, cut_margin_m=10.0, cut_road_m=15.0,
-                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1, match=True, added_threshold="f1")
+                cut_half_max_m=50.0, overlap_m=500.0, max_outlets=1, match=True, added_threshold="f1",
+                class_model=None, class_default=None)
 NODATA = -9999.0
 RANK = dict(drain=0, stream=1, river=2)
 
@@ -754,8 +760,9 @@ def classes(S, reaches, osm_areas, ml_cls_src, P, propagate=True):
     a very large upstream area), then made consistent downstream (``RANK``)."""
     from shapely import STRtree
     n = len(S)
-    base = np.array(["stream"] * n, object)
-    src = np.array(["routed"] * n, object)
+    default = P.get("class_default") or "stream"
+    base = np.array([default] * n, object)
+    src = np.array(["routed" if default == "stream" else "no class evidence"] * n, object)
     if len(reaches):
         tree = STRtree(reaches.geometry.to_numpy())
         for k, g in enumerate(S.geometry):
@@ -939,6 +946,40 @@ def presence_evidence(R, runs, P, log=print):
     return reach_evidence(R, prob_files), P["keep_p"], dict(source="hand-set", threshold=P["keep_p"])
 
 
+def class_evidence(R, runs, zfun, P, log=print):
+    """The class model's verdict per stage B reach (step 3; ``ml.channel_class``): (classes ``stream`` / ``drain`` /
+    None undecided, probability of stream, info), from ``class_model`` (else ``<data>/models/channel_class/model.pkl``
+    when it exists; ``False``: none). None when there is no model."""
+    import pickle
+
+    import pandas as pd
+    from .acquire.elevation import default_data_dir
+    if P.get("class_model") is False or not len(R):
+        return None
+    f = Path(P["class_model"]) if P.get("class_model") else default_data_dir() / "models" / "channel_class" / "model.pkl"
+    if not f.exists():
+        return None
+    from .ml import channel_class as CC
+    from .ml import channel_presence as CPm
+    with open(f, "rb") as h:
+        M = pickle.load(h)
+    X = pd.DataFrame(index=R.index, columns=list(CPm.FEATURES), dtype=float)
+    for t, idx in R.groupby("tile", dropna=False).groups.items():
+        sub = R.loc[idx]
+        X.loc[idx] = CPm.features(sub, Path(runs) / str(t) / "channel_prob.tif" if t is not None else None).to_numpy()
+    C = CC.context(R.reset_index(drop=True), zfun)                 # the setting across the whole catchment
+    C.index = R.index
+    X = pd.concat([X, C], axis=1)
+    p = CC.predict(M, X)
+    cls = CC.classify(M, p)
+    info = dict(model=str(f), t_stream=M.get("t_stream"), t_drain=M.get("t_drain"),
+                km={k: round(float(R.length[cls == k].sum()) / 1000, 3) for k in ("stream", "drain")},
+                undecided_km=round(float(R.length[pd.isna(cls)].sum()) / 1000, 3))
+    log(f"class model: stream {info['km']['stream']} km, drain {info['km']['drain']} km, undecided "
+        f"{info['undecided_km']} km of stage B")
+    return cls, p, info
+
+
 def added_threshold(thr, info, P):
     """The threshold a detected reach must reach to be *added* where the network has no channel (option B; Matt,
     10 Dec: over-detection is the greater risk): ``added_threshold`` a number, ``"f1"`` the presence model's
@@ -1084,10 +1125,12 @@ def widths_from_reaches(lines, R, dist_m=3.0):
 
 def classes_v3(N, seg_down, P):
     """Classes made consistent downstream, through flow paths: a channel is at least the highest channel class that
-    flows into it, directly or through flow paths; flow paths keep their class. ``seg_down``: index of each row's
-    downstream row (-1: none). Returns (classes, sources)."""
+    flows into it, directly or through flow paths; flow paths keep their class, except a channel left ``flow path``
+    for want of class evidence (``channel`` true; the class model's default), which takes the class flowing into it.
+    ``seg_down``: index of each row's downstream row (-1: none). Returns (classes, sources)."""
     cls = list(N.class_v2)
     src = list(N.class_source)
+    chan = N["channel"].fillna(False).astype(bool).to_numpy() if "channel" in N else np.zeros(len(N), bool)
     order = np.argsort(N.upa_m2.fillna(0).to_numpy(float))
     carry = np.full(len(N), -1)
     rank = np.array([RANK.get(c, -1) for c in cls])
@@ -1098,7 +1141,7 @@ def classes_v3(N, seg_down, P):
         if d < 0:
             continue
         carry[d] = max(carry[d], eff)
-        if cls[d] != "flow path" and carry[d] > rank[d]:
+        if (cls[d] != "flow path" or chan[d]) and carry[d] > rank[d]:
             inv = {v: n for n, v in RANK.items()}
             src[d] = "below a " + inv[carry[d]]
             rank[d] = carry[d]
@@ -1148,6 +1191,17 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         f" evidence {ev_info['source']}, threshold {thr:.3f} (added reaches {thr_add:.3f})")
     sampler = CP.DemSampler(tiles, cores, bundles)
     zf = sampler if P["match_bed"] else None
+    # the stage B reaches' class from the class model (step 3), and then no class without evidence
+    cev = class_evidence(R, runs, sampler, P, log=log)
+    class_rep = dict(model=None)
+    if cev is not None:
+        R = R.copy()
+        R["class"] = np.array([c if c is not None else "undecided" for c in cev[0]], object)
+        R["p_natural"] = cev[1]
+        class_rep = cev[2]
+        if P.get("class_default") is None:
+            P["class_default"] = "flow path"
+    class_rep["default"] = P.get("class_default") or "stream"
     sea, areas, wlines, council = [], [], [], []
     for t in tiles:
         g = G.load(Path(bundles) / t / "context.gpkg", tuple(cores[t].buffer(500).bounds))
@@ -1376,8 +1430,12 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                     sub = R.iloc[cand[mem]]
                     cls_ = sub.get("class", pd.Series(["drain"] * len(sub))).astype(str)
                     for m_, cl in zip(mem, cls_):
-                        detected.append(dict(geometry=geoms[m_], class_v2="stream" if cl == "stream" else "drain",
-                                             class_source="detected", channel_source="detected", channel=True))
+                        if cev is not None:              # the class model's, else undecided: flow path
+                            c_ = cl if cl in ("stream", "drain") else P["class_default"]
+                        else:
+                            c_ = "stream" if cl == "stream" else "drain"
+                        detected.append(dict(geometry=geoms[m_], class_v2=c_, class_source="detected",
+                                             channel_source="detected", channel=True))
     parts = [N] + [gpd.GeoDataFrame(x, geometry="geometry", crs=2193) for x in (added, detected, joins) if x]
     N = gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), geometry="geometry", crs=2193)
     # 7b. fragments (``match``): chains of detected reaches and joins from a loose end to the first junction shorter
@@ -1484,6 +1542,9 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         return round(cov / tot, 4) if tot else None
     km = lambda g: round(float(g.length.sum()) / 1000, 3)
     inside = N[N.intersects(catchment)]
+    if len(N) and "channel" in N:                       # channels left flow path for want of class evidence
+        und = (N.class_v2 == "flow path").to_numpy() & N["channel"].fillna(False).astype(bool).to_numpy()
+        class_rep["undecided_channel_km"] = round(float(N.length[und].sum()) / 1000, 3)
     summary = dict(version=4, catchment=str(cat.catchment_id.iloc[0]) if "catchment_id" in cat else cd.name,
                    catchment_area=catch_rec,
                    tiles=len(tiles), params={k: (list(v) if isinstance(v, tuple) else v) for k, v in P.items()},
@@ -1498,7 +1559,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                  added_km=km(gpd.GeoDataFrame(detected, geometry="geometry", crs=2193)) if detected else 0.0,
                                  reasons={k: int(v) for k, v in pd.Series([a.get("reason") or "accepted" for a in attempts])
                                           .value_counts().items()} if attempts else {}),
-                   matching=match_rep,
+                   matching=match_rep, class_model=class_rep,
                    pruned_km=km(pruned), network_km=km(N), network_km_in_catchment=km(inside),
                    class_km={k: km(N[N.class_v2 == k]) for k in ("river", "stream", "drain", "flow path")},
                    class_sources={k: int(v) for k, v in N.class_source.value_counts().items()},
