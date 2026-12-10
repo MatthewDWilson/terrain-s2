@@ -7,7 +7,9 @@ Each line of a class in ``cl_classes`` (flow paths keep their line) is cut by se
 each section's extent found on the 1 m DEM:
 
 - **Braided** (lines of a class in ``braid_classes``, or with ``upa_m2`` at least ``braid_min_area_m2`` when set),
-  on chains of those lines joined end to end (through nodes where only two of them meet): the thalweg wanders
+  on chains of those lines joined end to end (strokes: at a node, the two lines continuing each other most nearly
+  straight are joined), longest first, from ``braid_min_chain_m`` long; a chain lying mostly (``braid_absorb_share``)
+  inside a braidplain already found is a braid, not a river of its own. The thalweg wanders
   across the bed, so the sections are square to an axis, the chain smoothed over ``braid_axis_m`` (sections square
   to the thalweg ran along the Ashley where its line crossed the bed, 10 Dec), ``braid_half_m`` either side, every
   ``braid_step_m``, against the bed along the thalweg (its lowest points within ``cl_bed_m``, the 20th percentile over
@@ -20,6 +22,10 @@ each section's extent found on the 1 m DEM:
   more with ``braid_threads`` threads or more. The chain's new line runs through the centres of the braided sections
   (the thalweg elsewhere), smoothed over ``braid_smooth_m``, and is cut back into the chain's lines; a line goes to
   it where at least half of its sections are braided.
+- **Braids absorbed:** the braids are not mapped (Matt, 10 Dec): any other line, of any class, with at least
+  ``braid_absorb_share`` of its length inside a braidplain (its extent buffered by ``braid_absorb_buffer_m``) is
+  dropped (``absorbed``; stage A writes them as the layer ``braids``); the lines that met it are joined to the
+  nearest point of the braidplain centrelines.
 - **Open channel** (every other line): sections ``cl_half_m`` either side (or the width + 10 m, up to
   ``cl_half_max_m``, widened x 3 once where fewer than ``cl_min_valid`` of them hold the channel), the bed the lowest
   point within ``cl_bed_m`` of the line, a bank top either side as in ``channel_product`` (the profile, having risen
@@ -36,7 +42,7 @@ line part-way (a tributary meeting it) goes to the nearest point of that line as
 that did not move is extended by a straight piece to its node's new position.
 
 Outputs (``centrelines``): the lines; per line ``centreline`` (``braidplain centre``, ``channel centre`` or
-``unchanged``), ``braided``, ``centre_shift_m`` (median distance moved), ``extent_width_m`` (median width of the
+``unchanged``), ``braided``, ``absorbed``, ``centre_shift_m`` (median distance moved), ``extent_width_m`` (median width of the
 extent), ``braid_threads`` (median); the extents as polygons (for review); a report.
 """
 from __future__ import annotations
@@ -49,7 +55,8 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_classes=("river",), braid_min_area_m2=None, braid_step_m=10.0, braid_half_m=600.0,
                 braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
                 braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0,
-                braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2)
+                braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2, braid_min_chain_m=300.0,
+                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -170,8 +177,11 @@ def _centre_line(t, c, nrm, off, valid, h):
     return g, np.hypot(*(xy - c).T)
 
 
-def _chains(lines, ids, tol):
-    """The lines ``ids`` joined end to end where exactly two of them meet: lists of (line, reversed) in order."""
+def _chains(lines, ids, tol, dir_m=20.0, max_turn_deg=60.0):
+    """The lines ``ids`` joined end to end into strokes: where two meet they are joined; where more meet, the two
+    that continue each other most nearly straight (turning by at most ``max_turn_deg``, the straightest pair first),
+    the others ending there. Lists of (line, reversed) in order, longest first."""
+    import shapely
     from scipy.spatial import cKDTree
     from .connectivity import _UF
     ids = [int(i) for i in ids]
@@ -182,32 +192,54 @@ def _chains(lines, ids, tol):
     for a, b in cKDTree(ends).query_pairs(tol):
         uf.union(a, b)
     node = np.array([uf.find(k) for k in range(len(ends))]).reshape(-1, 2)
-    at = {}
+    away = np.zeros((len(ids), 2, 2))                    # unit direction leaving each end into its line
     for k, i in enumerate(ids):
+        g = lines[i]
+        d = min(dir_m, g.length)
+        p = shapely.get_coordinates(shapely.line_interpolate_point(g, [0.0, d, g.length - d, g.length]))
+        for e, v in ((0, p[1] - p[0]), (1, p[2] - p[3])):
+            nv = np.hypot(*v)
+            away[k, e] = v / nv if nv > 0 else 0.0
+    at = {}
+    for k in range(len(ids)):
         for e in (0, 1):
             at.setdefault(node[k, e], []).append((k, e))
+    pair = {}
+    cmax = -np.cos(np.radians(max_turn_deg))             # leaving directions nearly opposite: dot <= cmax
+    for nd, mem in at.items():
+        if len(mem) == 2 and mem[0][0] != mem[1][0]:     # only two meet: always one chain, whatever the turn
+            pair[mem[0]], pair[mem[1]] = mem[1], mem[0]
+            continue
+        cand = sorted((float(away[a][ea] @ away[b][eb]), (a, ea), (b, eb))
+                      for x, (a, ea) in enumerate(mem) for (b, eb) in mem[x + 1:] if a != b)
+        used = set()
+        for dot, m1, m2 in cand:
+            if dot > cmax:
+                break
+            if m1 in used or m2 in used:
+                continue
+            pair[m1], pair[m2] = m2, m1
+            used |= {m1, m2}
     seen = np.zeros(len(ids), bool)
     out = []
 
     def walk(k, e_in):
-        """From line k entered at its end e_in, follow degree-2 nodes."""
         chain = []
         while True:
             seen[k] = True
             chain.append((ids[k], e_in == 1))
-            nd = node[k, 1 - e_in]
-            nxt = [(k2, e2) for k2, e2 in at[nd] if k2 != k]
-            if len(at[nd]) != 2 or not nxt or seen[nxt[0][0]]:
+            nxt = pair.get((k, 1 - e_in))
+            if nxt is None or seen[nxt[0]]:
                 return chain
-            k, e_in = nxt[0]
-    starts = [(k, e) for k in range(len(ids)) for e in (0, 1) if len(at[node[k, e]]) != 2]
-    for k, e in starts:
-        if not seen[k]:
-            out.append(walk(k, e))
+            k, e_in = nxt
+    for k in range(len(ids)):                            # from ends that are not joined on
+        for e in (0, 1):
+            if not seen[k] and (k, e) not in pair:
+                out.append(walk(k, e))
     for k in range(len(ids)):                            # loops
         if not seen[k]:
             out.append(walk(k, 0))
-    return out
+    return sorted(out, key=lambda ch: -sum(lines[i].length for i, _ in ch))
 
 
 def _braided_chain(lines, chain, sample, P):
@@ -336,9 +368,26 @@ def centrelines(geoms, cls, widths, upa, sample, P):
         with np.errstate(invalid="ignore"):
             cand |= elig & (upa >= P["braid_min_area_m2"])
     moved = np.zeros(n, bool)
+    gone = np.zeros(n, bool)                             # braids absorbed by a braidplain centreline
+    att["absorbed"] = gone
     span = {}                                            # line -> (centres, normals, offsets of the edges, valid)
-    # braided: the active bed between barriers, on chains of the candidate lines (sections square to a smooth axis)
+    # braided: the active bed between barriers, on chains of the candidate lines (sections square to a smooth axis),
+    # longest first; a chain inside a braidplain already found is a braid, left to be absorbed
+    plain = None
+
+    def inside(ii):
+        import shapely
+        if plain is None or not len(ii):
+            return np.zeros(len(ii))
+        g = np.array([lines[i] for i in ii], object)
+        return shapely.length(shapely.intersection(g, plain)) / shapely.length(g)
     for chain in _chains(lines, np.flatnonzero(cand), P["cl_node_m"]):
+        ii = [i for i, _ in chain]
+        if sum(lines[i].length for i in ii) < P["braid_min_chain_m"]:
+            continue
+        if plain is not None and inside(ii).mean() >= P["braid_absorb_share"]:
+            continue
+        found = []
         for i, g, a in _braided_chain(lines, chain, sample, P):
             new[i] = g
             att["braided"][i] = True
@@ -347,9 +396,16 @@ def centrelines(geoms, cls, widths, upa, sample, P):
                 a["shift"]
             if a["extent"] is not None:
                 extents.append(dict(line=int(i), kind="braidplain", width_m=a["width"], geometry=a["extent"]))
+                found.append(a["extent"])
             moved[i] = True
+        if found:
+            from shapely.ops import unary_union
+            plain = unary_union(found + ([plain] if plain is not None else [])).buffer(P["braid_absorb_buffer_m"])
+    # braids: any other line (of any class) mostly inside a braidplain
+    rest = np.flatnonzero(ok & ~moved)
+    gone[rest[inside(rest) >= P["braid_absorb_share"]]] = True
     # open channels: bank to bank
-    ids = np.flatnonzero(elig & ~moved)
+    ids = np.flatnonzero(elig & ~moved & ~gone)
     half = np.where(np.isfinite(widths), np.maximum(P["cl_half_m"], np.nan_to_num(widths) + 10.0), P["cl_half_m"])
     half = np.minimum(np.round(half), P["cl_half_max_m"])
     best = {}
@@ -388,7 +444,8 @@ def centrelines(geoms, cls, widths, upa, sample, P):
             span.pop(i, None)
             rep["looped"] += 1
     extents = [e for e in extents if moved[e["line"]]]
-    new = _reconnect(lines, new, moved, P["cl_node_m"])
+    raw = [g if g is not None and g.geom_type == "LineString" and not g.is_empty else None for g in geoms]
+    new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"])
     for i, (c, nrm, lo, hi, valid, kind) in span.items():
         if valid.sum() < 2:
             continue
@@ -398,22 +455,29 @@ def centrelines(geoms, cls, widths, upa, sample, P):
         if not poly.is_empty:
             extents.append(dict(line=int(i), kind=kind, width_m=att["extent_width_m"][i], geometry=poly))
     km = lambda m: round(float(sum(lines[i].length for i in np.flatnonzero(m) if lines[i] is not None)) / 1000, 3)
-    rep.update(moved=int(moved.sum()), braided=int(att["braided"].sum()),
+    rep.update(moved=int(moved.sum()), braided=int(att["braided"].sum()), absorbed=int(gone.sum()),
+               absorbed_km=round(float(sum(g.length for g, x in zip(geoms, gone) if x)) / 1000, 3),
                km={k: km(att["centreline"] == k) for k in METHODS}, braided_km=km(att["braided"]),
                shift_median_m={k: round(float(np.median(att["centre_shift_m"][att["centreline"] == k])), 2)
                                for k in METHODS[:2] if (att["centreline"] == k).any()})
     return new, att, extents, rep
 
 
-def _reconnect(lines, new, moved, tol):
-    """Keep the connections after some lines moved (see the module docstring)."""
+def _reconnect(lines, new, moved, tol, gone=None, braided=None):
+    """Keep the connections after some lines moved and braids were absorbed (``gone``; see the module docstring).
+    ``lines`` are the lines as they were (any LineString, zero length included). At each node (ends within ``tol``)
+    the lines kept go to: the nearest point of a kept line they meet part-way; else the braided lines' moved ends
+    there; else, where they met an absorbed braid, the nearest point of the braidplain centrelines; else the mean
+    of the moved ends."""
     from scipy.spatial import cKDTree
     from shapely import STRtree
     from shapely.geometry import LineString, Point
     from .connectivity import _UF
     moved = np.asarray(moved, bool)
-    ok = [i for i, g in enumerate(lines) if g is not None]
-    if not moved.any() or not ok:
+    gone = np.zeros(len(lines), bool) if gone is None else np.asarray(gone, bool)
+    braided = np.zeros(len(lines), bool) if braided is None else np.asarray(braided, bool) & moved
+    ok = [i for i, g in enumerate(lines) if isinstance(g, LineString) and not g.is_empty]
+    if not (moved.any() or gone.any()) or not ok:
         return new
     ends = np.array([[lines[i].coords[0][:2], lines[i].coords[-1][:2]] for i in ok]).reshape(-1, 2)
     who = [(i, e) for i in ok for e in (0, 1)]
@@ -424,24 +488,41 @@ def _reconnect(lines, new, moved, tol):
     for k in range(len(ends)):
         groups.setdefault(uf.find(k), []).append(k)
     tree = STRtree([lines[i] for i in ok])
+    bl = [i for i in ok if braided[i]]
+    btree = STRtree([new[i] for i in bl]) if bl else None
     coords = {i: [tuple(xy[:2]) for xy in new[i].coords] for i in ok}
     for ks in groups.values():
         pos = ends[ks].mean(axis=0)
         members = [who[k] for k in ks]
         mine = {i for i, _ in members}
-        mvd = [(i, e) for i, e in members if moved[i]]
+        kept = [(i, e) for i, e in members if not gone[i]]
+        if not kept:
+            continue
         hosts = [ok[int(h)] for h in tree.query(Point(pos), predicate="dwithin", distance=tol)]
         hosts = [j for j in hosts if j not in mine]
-        if not mvd and not any(moved[j] for j in hosts):
+        hosts_kept = [j for j in hosts if not gone[j]]
+        mvd = [(i, e) for i, e in kept if moved[i]]
+        to_gone = any(gone[i] for i, _ in members) or any(gone[j] for j in hosts)
+        if not mvd and not any(moved[j] for j in hosts_kept) and not to_gone:
             continue
         target = None
-        for j in sorted(hosts, key=lambda j: not moved[j]):     # met part-way: stay on that line, moved or not
+        for j in sorted(hosts_kept, key=lambda j: not moved[j]):   # met part-way: stay on that line, moved or not
             gj = new[j]
             q = gj.interpolate(gj.project(Point(pos)))
             target = (q.x, q.y)
             break
-        if target is None:
+        bm = [(i, e) for i, e in kept if braided[i]]
+        if target is None and bm:
+            target = tuple(np.mean([coords[i][0 if e == 0 else -1] for i, e in bm], axis=0))
+        if target is None and to_gone and btree is not None:
+            j = bl[int(btree.nearest(Point(pos)))]
+            q = new[j].interpolate(new[j].project(Point(pos)))
+            target = (q.x, q.y)
+        if target is None and mvd:
             target = tuple(np.mean([coords[i][0 if e == 0 else -1] for i, e in mvd], axis=0))
+        if target is None:
+            continue
+        members = kept
         for i, e in members:
             cs = coords[i]
             if moved[i]:

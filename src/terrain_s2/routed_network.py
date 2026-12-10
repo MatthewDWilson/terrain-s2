@@ -67,7 +67,7 @@ detected channels decide where it runs and how far up it goes:
    between their banks, braided rivers to the centre of the braidplain (the active bed between stopbanks or
    terraces), connections kept; ``centreline``, ``braided``, ``centre_shift_m``, ``extent_width_m`` per line; the
    bed attributes stay the thalweg's; the lines as they were in ``channels_thalweg``, the extents in
-   ``centreline_extent``. Crossings and structures use the moved lines. ``centreline: false`` turns it off.
+   ``centreline_extent``; braids inside a braidplain are not mapped (layer ``braids``). Crossings and structures use the moved lines. ``centreline: false`` turns it off.
 
 ``trace`` reports, for given points (e.g. the SH12 culvert), what each stage has near them.
 """
@@ -1531,7 +1531,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     # 10. centrelines (step 5 from the LiDAR, 10 Dec): open channels to the middle between their banks, braided rivers
     # to the centre of the braidplain, connections kept; the bed attributes above stay the thalweg's; the lines before
     # (``channels_thalweg``) and the extents (``centreline_extent``) kept for review
-    cl_rep, N_thal, EXT = {}, None, None
+    cl_rep, N_thal, EXT, BR = {}, None, None, None
     if P["centreline"] and len(N):
         N_thal = N[["reach_id", "class_v2", "geometry"]].copy()
         geoms, cl_att, cl_ext, cl_rep = CLN.centrelines(list(N.geometry), N.class_v2.to_numpy(),
@@ -1544,6 +1544,10 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             EXT = gpd.GeoDataFrame(cl_ext, geometry="geometry", crs=2193)
             EXT["reach_id"] = N.reach_id.to_numpy()[EXT.line.to_numpy()]
             EXT = EXT.drop(columns="line")
+        if N.absorbed.any():                       # braids inside a braidplain: not mapped (layer ``braids``)
+            BR = N[N.absorbed][["reach_id", "class_v2", "channel_source", "geometry"]].copy()
+            N = N[~N.absorbed].reset_index(drop=True)
+        N = N.drop(columns="absorbed")
         log(f"centrelines: {cl_rep}")
     X = network_crossings(N, roads, cross, P)
     from .structures_layer import structures
@@ -1618,6 +1622,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             N_thal.to_file(f, layer="channels_thalweg", driver="GPKG")
         if EXT is not None and len(EXT):
             EXT.to_file(f, layer="centreline_extent", driver="GPKG")
+        if BR is not None and len(BR):
+            BR.to_file(f, layer="braids", driver="GPKG")
         if xs_rows:
             from shapely.geometry import LineString as _LS
             XS = pd.DataFrame(xs_rows)

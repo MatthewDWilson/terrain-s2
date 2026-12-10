@@ -71,14 +71,25 @@ def test_a_braided_river_in_pieces_with_a_thalweg_crossing_the_bed():
     assert len(ext) == 3
 
 
-def test_chains_join_lines_end_to_end_and_stop_at_junctions():
+def test_chains_follow_the_straightest_continuation():
     a, b = L([(0, 0), (10, 0)]), L([(20, 0), (10, 0)])                # b drawn the other way
-    c, d = L([(20, 0), (30, 5)]), L([(20, 0), (30, -5)])                # a junction at (20, 0)
+    c, d = L([(20, 0), (30, 1)]), L([(20, 0), (25, -8)])                # at (20, 0): c continues b, d turns off
     ch = CL._chains([a, b, c, d], [0, 1, 2, 3], 0.5)
-    assert sorted(len(x) for x in ch) == [1, 1, 2]
-    two = [x for x in ch if len(x) == 2][0]
-    assert {i for i, _ in two} == {0, 1}
-    assert dict(two)[1] != dict(two)[0]                                 # b reversed relative to a
+    assert [[i for i, _ in x] for x in ch] == [[0, 1, 2], [3]]          # longest first
+    assert dict(ch[0])[1] != dict(ch[0])[0]                             # b reversed relative to a
+
+
+def test_braids_inside_the_braidplain_are_absorbed_and_tributaries_rejoined():
+    a, b = L([(0, -150), (1000, -150)]), L([(1000, -150), (3000, -150)])    # the river, along one thread
+    braid = L([(1000, -150), (1200, 30), (2500, 30)])                        # a braid leaving it
+    trib = L([(2500, 300), (2500, 30)])                                      # a stream from outside, onto the braid
+    new, att, _, rep = CL.centrelines([a, b, braid, trib], ["river", "river", "river", "stream"], [10.0] * 4,
+                                      [np.nan] * 4, _sampler(_braided), {})
+    assert list(att["absorbed"]) == [False, False, True, False]
+    assert att["braided"][0] and att["braided"][1]
+    end = Point(new[3].coords[-1])
+    assert end.distance(new[1]) < 1e-6 and abs(end.y) < 10.0
+    assert rep["absorbed"] == 1
 
 
 def test_a_single_river_on_a_wide_floodplain_is_not_braided():
