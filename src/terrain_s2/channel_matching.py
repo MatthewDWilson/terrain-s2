@@ -13,11 +13,12 @@ then both went in: an OSM line clipped differently in two tiles' context, counci
   testing and is matched on distance alone.
 - **The same bed** (``zfun``, a DEM sampler; Matt, 10 Dec: at the Saltwater and Stony Creek confluence, Ashley 655,
   beds 15-25 m wide between stopbanks carried detected and council lines 8-12 m from the routed line, each kept as a
-  channel of its own). Beyond ``match_dist_m`` and up to ``match_bed_max_m``, a sample also matches the nearest
-  target running the same way when both lie in one bed on the 1 m DEM (``same_bed``): no ground between them more
-  than ``match_bed_rise_m`` above the higher of the two, and a bank (``match_bed_bank_m``) within
-  ``match_bed_search_m`` outside each. Two lines in one bed, whatever its width, but not two drains with a paddock or
-  a road between them, nor two lines on an open slope or plain.
+  channel of its own). A sample with no match so far also matches the nearest target within ``match_bed_max_m``,
+  in any direction (council lines cross a confluence pool at their own angle), when both lie in one bed on the 1 m
+  DEM (``same_bed``): heights within ``match_bed_dz_m``, no ground between them more than ``match_bed_rise_m`` above
+  the higher, and a bank (``match_bed_bank_m``) within ``match_bed_search_m`` outside each. Two lines in one bed,
+  whatever its width, but not two drains with a paddock or a road between them, a toe drain behind a stopbank, nor
+  two lines on an open slope or plain.
 - **Priority** (``src_rank`` / ``tgt_rank``): within one set of lines (the mapped lines, say), a line is matched
   only against lines ranked before it, so of two copies the first is kept: OSM first (OSM primacy, Matt 10 Dec),
   rivers before streams before drains, longer first, then council lines.
@@ -36,7 +37,7 @@ import numpy as np
 
 DEFAULTS = dict(match_dist_m=6.0, match_angle_deg=30.0, match_dir_m=10.0, match_step_m=2.0, match_min_m=20.0,
                 fragment_min_m=20.0, end_tol_m=1.0, match_bed=True, match_bed_max_m=25.0, match_bed_rise_m=0.25,
-                match_bed_step_m=1.0, match_bed_search_m=10.0, match_bed_bank_m=0.3)
+                match_bed_step_m=1.0, match_bed_search_m=20.0, match_bed_bank_m=0.3, match_bed_dz_m=0.5)
 
 
 def _arr(geoms):
@@ -70,8 +71,9 @@ def _unit(v):
 
 def same_bed(a, b, zfun, P=None):
     """For point pairs ``a`` -> ``b`` ((n, 2) arrays): True where both lie in one bed. On the profile through them
-    (every ``match_bed_step_m``): no ground between them stands more than ``match_bed_rise_m`` above the higher of
-    the two, and on both sides, within ``match_bed_search_m`` beyond them, the ground rises at least
+    (every ``match_bed_step_m``): the two differ in height by at most ``match_bed_dz_m`` (a drain's bed and a flow
+    path over the paddock beside it are not one bed), no ground between them stands more than ``match_bed_rise_m``
+    above the higher, and on both sides, within ``match_bed_search_m`` beyond them, the ground rises at least
     ``match_bed_bank_m`` above it (a bank either side: two lines on an open slope or plain are not one bed). False
     where the DEM between them is missing."""
     P = dict(DEFAULTS, **(P or {}))
@@ -102,7 +104,8 @@ def same_bed(a, b, zfun, P=None):
     bank_b = np.array([zf[q + 1:q + 1 + m].max() for q in i1])
     bank = P["match_bed_bank_m"]
     with np.errstate(invalid="ignore"):                  # -inf - -inf where the DEM is missing: inner_bad anyway
-        return ~inner_bad &(inner_max - ref <= P["match_bed_rise_m"]) & (bank_a >= ref + bank) & (bank_b >= ref + bank)
+        return ~inner_bad & (np.abs(zf[i0] - zf[i1]) <= P["match_bed_dz_m"]) & \
+            (inner_max - ref <= P["match_bed_rise_m"]) & (bank_a >= ref + bank) & (bank_b >= ref + bank)
 
 
 def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=False, zfun=None):
@@ -155,8 +158,9 @@ def match_samples(geoms, targets, P=None, src_rank=None, tgt_rank=None, same=Fal
     matched[pi_g[first]] = True
     which[pi_g[first]] = tj_g[first]
     if bed:
-        # samples still unmatched: the closest good target beyond match_dist_m, if it lies in the same bed
-        sel = g_o & ~n_o & ~matched[pi_o]
+        # samples still unmatched: the closest target (any direction: in a pool or a wide bed, lines cross it at any
+        # angle), if it lies in the same bed
+        sel = ~matched[pi_o]
         k_ = np.flatnonzero(sel)
         if len(k_):
             pi_f = pi_o[k_]
