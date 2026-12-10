@@ -271,7 +271,7 @@ def centrelines(geoms, cls, widths, upa, sample, P):
         poly = Polygon(np.vstack([a, b[::-1]])).buffer(0)
         if not poly.is_empty:
             extents.append(dict(line=int(i), kind=kind, width_m=att["extent_width_m"][i], geometry=poly))
-    km = lambda m: round(float(sum(lines[i].length for i in np.flatnonzero(m))) / 1000, 3)
+    km = lambda m: round(float(sum(lines[i].length for i in np.flatnonzero(m) if lines[i] is not None)) / 1000, 3)
     rep.update(moved=int(moved.sum()), braided=int(att["braided"].sum()),
                km={k: km(att["centreline"] == k) for k in METHODS}, braided_km=km(att["braided"]),
                shift_median_m={k: round(float(np.median(att["centre_shift_m"][att["centreline"] == k])), 2)

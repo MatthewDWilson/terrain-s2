@@ -97,6 +97,16 @@ def test_a_moved_line_meeting_an_unmoved_line_part_way_stays_on_it():
     assert new[1].equals(host)
 
 
+def test_lines_it_cannot_read_are_passed_through():
+    from shapely.geometry import MultiLineString
+    m = MultiLineString([[(0, 2.5), (50, 2.5)], [(60, 2.5), (100, 2.5)]])
+    g = L([(0, 2.5), (200, 2.5)])
+    new, att, _, rep = CL.centrelines([m, None, g], ["stream"] * 3, [np.nan] * 3, [np.nan] * 3, _sampler(_trapezoid),
+                                      {})
+    assert new[0] is m and new[1] is None and att["centreline"][2] == "channel centre"
+    assert rep["km"]["unchanged"] == 0.0
+
+
 def test_extents():
     from terrain_s2.centrelines import braid_extent, channel_extent
     y = np.arange(-20, 21, 1.0)
