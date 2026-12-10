@@ -2996,6 +2996,107 @@ shorter line):
 - Short pieces with a loose end left (SH12): the tips of detected chains of 20-40 m (kept by the rule) and 9 short
   routed heads (median 7 m; not removable).
 
+**Matt's review (10 Dec).**
+- **Option B:** over-detection is the greater risk, so detected reaches are *added* (where the network has no
+  channel) only when well supported.
+- **Still too many lines in wide channels:** at the Saltwater / Stony Creek confluence (Ashley 655) about 11 lines
+  in a jumble where OSM (checked) and the imagery show two channels joining into one.
+
+**The confluence.** The beds there are 15-25 m wide between stopbanks. Detected and council lines lay 8-12 m from
+the routed line in the same bed, beyond the 6 m match: two detected reaches and a join in the southern arm, two
+council pieces about 10 m off OSM in the confluence pool. (OSM itself leaves a 9.5 m gap between the two creeks
+there; the routed lines join them.) The detected line beside the north-eastern arm is a toe drain behind the
+stopbank (a 2 m bank between): a channel of its own, rightly kept apart.
+
+**The same bed** (`channel_matching.same_bed`). A sample with no match within 6 m may match one of its 3 nearest
+lines within 25 m, in any direction, when both lie in one bed on the 1 m DEM, on the profile through them:
+- their heights within 0.5 m (a drain's bed and a flow path over the paddock beside it are not one bed);
+- no ground between them more than 0.25 m above the higher;
+- a bank (ground 0.3 m above the higher) within 20 m outside each (two lines on an open slope or plain are not one
+  bed: the first version, without it, matched a detected drain to a routed path down a plain slope in the
+  synthetic test).
+
+Also `runs`: the shortest short run first, into its longer neighbour (a 29 m council piece 73 % matched came out
+whole). Tests: 6 more.
+
+**Option B** (`added_threshold`, `f1`, in `network_v2`): a detected reach is added only at the presence model's
+`threshold_f1_recorded` (0.258, the out-of-fold threshold that best separates recorded reaches); evidence along
+routed segments keeps the lenient 0.0072.
+
+**Results** (`sh12_v2b`, `ashley_655_v2b`, `c4383_b`, against step 2's `*_v2m`; the confluence fix of the 3 nearest
+lines came after this run):
+
+| | SH12 v2m / v2b | Ashley v2m / v2b | 4383 v2m / v2b |
+|---|---|---|---|
+| near-duplicate pairs (overlap km) | 21 (0.56) / 10 (0.29) | 43 (1.35) / 11 (0.47) | 213 (5.87) / 59 (1.78) |
+| detected + routed pairs | 11 / 0 | 25 / 0 | 142 / 5 |
+| routed + routed (not treated) | 10 / 10 | 10 / 10 | 46 / 46 |
+| detected km at or above the threshold / added | 182.4, 34.5 / 21.4, 1.5 | 418.9, 80.4 / 59.9, 3.3 | 1608.6, 299.9 / 198.1, 14.6 |
+| detected pieces tried / joined | 876 / 649 / 25 / 21 | 1586 / 1218 / 81 / 67 | 7268 / 5715 / 336 / 279 |
+| network km | 202.7 / 169.0 | 488.6 / 409.2 | 1667.4 / 1373.6 |
+| crossings / structures | 86, 69 / 52, 43 | 489, 437 / 398, 356 | 398, 384 / 276, 265 |
+| stage A time | 2 / 1 min | 4 / 2 min | 36 / 9 min |
+
+- Option B removes more than the 9.5 / 29.6 / 103 km the matching had added: almost every detected drain joined
+  under the old rule (at 0.0072) is gone, so the networks are also smaller than before step 2 (`*_v2cp`: 196.5,
+  463.2, 1567.7 km), and crossings and structures fall with them (the detected drains crossed roads). The SH12 main
+  culvert is still crossed (0.9 m, p 0.67).
+- Confluence (Ashley): 14 lines to 8 in the window; one council piece in the pool left, matched by the 3 nearest
+  lines fix (above): in `ashley_655_v2c` the window holds the routed lines only (7 pieces: Saltwater Creek from the
+  west and Stony Creek from the north-east joining, one line on to the south).
+
+### Step 3: classes, learned (10 Dec)
+
+**Why.** Stage C's stream/drain class is a hand-set logistic prior (C11), smoothed along the network, and stage A took
+it as a vote with `stream` the default; it favours stream (Ashley: 267 km stream, 53 km drain in `ashley_655_v2b`).
+Agreed 9 Dec: a class only on positive evidence, `flow path` (undefined) otherwise.
+
+**`ml.channel_class`** (new; `scripts/train_channel_class.py`). Natural (OSM stream or river, council stream) against
+artificial (OSM drain, ditch, canal, council drain) on the stage B reaches of the 569 training tiles (`runs_c3`) that a
+mapped line runs along (within 5 m over half the reach): 194,624 labelled reaches of 1,785,812 (58 % stream).
+Features: the presence model's, plus the setting the prior never saw: channel density and length-weighted
+straightness within 200 m, relief 25 m and 75 m either side (1 m DEM). Gradient boosting, held out by council; the
+thresholds from the out-of-fold probabilities: stream where precision reaches the target among reaches at or above,
+drain likewise below, undecided between. Training 4.3 min (12 workers), 1.3 GB. Tests: 4 (and 2 in stage A).
+
+Held out by council: AUC 0.856 against the hand-set prior's 0.706 (the prior at 0.5: stream precision 0.70, drain
+0.60); better on every council (Auckland 0.69 / 0.54, ECan 0.86 / 0.74, Waimakariri 0.83 / 0.74, Hauraki 0.96 /
+0.80). The thresholds by precision target (labelled reaches; Canterbury = ECan + Waimakariri):
+
+| target | t stream / t drain | stream / drain / undecided | Canterbury stream / drain / undecided | Canterbury precision s / d |
+|---|---|---|---|---|
+| 0.80 | 0.472 / 0.467 | 63 / 36 / 0 % | 55 / 45 / 0 % | 0.83 / 0.68 |
+| 0.85 | 0.736 / 0.341 | 47 / 31 / 22 % | 35 / 37 / 28 % | 0.90 / 0.73 |
+| 0.90 | 0.925 / 0.214 | 19 / 25 / 57 % | 13 / 28 / 59 % | 0.97 / 0.78 |
+| 0.95 | 0.990 / 0.091 | 5 / 15 / 80 % | 3 / 15 / 82 % | 1.00 / 0.86 |
+
+At 0.80 the two thresholds meet and nothing is undecided, which defeats the flow-path default: 0.85 is the default
+(Matt to choose). The council labels differ in kind: Southland's are 99 % stream, Hauraki's 12 %, Waikato's 17 %.
+
+**Stage A** (`class_model`, else `<data>/models/channel_class/model.pkl` when it exists, as the presence model): the
+stage B reaches take the model's class (undecided ones do not vote); a channel with no class vote is `flow path`
+(`class_default`; class source `no class evidence`); detected reaches added take the model's class; an undecided
+channel below a stream or drain takes that class (`classes_v3`). OSM tags and areas, and council classes, still win;
+river still only from OSM.
+
+**Results** (`sh12_v2c`, `ashley_655_v2c`, `c4383_c`: step 2b plus the class model; km):
+
+| | SH12 v2b / v2c | Ashley v2b / v2c | 4383 v2b / v2c |
+|---|---|---|---|
+| river | 21.8 / 21.8 | 31.1 / 31.1 | 83.6 / 83.5 |
+| stream | 129.0 / 123.7 | 266.8 / 202.2 | 1134.6 / 1069.1 |
+| drain | 2.2 / 2.9 | 53.4 / 94.7 | 35.8 / 51.1 |
+| flow path (no evidence) | 15.9 / 15.9 | 57.9 / 57.7 | 119.6 / 119.0 |
+| flow path (channel, no class evidence) | - / 4.6 | - / 23.0 | - / 49.7 |
+| stage B reaches: stream / drain / undecided | 333 / 12 / 36 | 307 / 192 / 243 | 2028 / 112 / 224 |
+
+- Ashley (a drained plain) moves most: drain 53 to 95 km, stream 267 to 202 km. SH12 and 4383 stay stream-heavy:
+  their stage B reaches are 87 % and 86 % stream by the model.
+- Stream still comes mostly from the class vote (`stage B class`: SH12 84, Ashley 134, 4383 829 km), then OSM, then
+  the downstream rule (`below a stream`: 8, 24, 48 km): nothing below a stream is a drain, which turns a drain fed by a
+  stream into a stream. That rule is to look at again with the processing chain.
+- Network, crossings and structures as v2b (the class does not change the geometry). Stage A 1.2, 2.0, 8.4 min.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
