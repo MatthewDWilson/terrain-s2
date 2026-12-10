@@ -3097,6 +3097,59 @@ river still only from OSM.
   stream into a stream. That rule is to look at again with the processing chain.
 - Network, crossings and structures as v2b (the class does not change the geometry). Stage A 1.2, 2.0, 8.4 min.
 
+**Matt's review of v2c (10 Dec).** Pleased: the network looks good and plausible, with far fewer over-predictions;
+the remaining issues are minor and not a priority (SH12 and Ashley reviewed). Decisions: precision 0.85 for the
+classes is reasonable; option B's smaller network is accepted. The one change asked for: the line on the centre of
+open channels, and on the centre of the braidplain for braided rivers (the braids move too much to be worth
+mapping). Next, after that: apply the chain to several completely new sites for his review, then national.
+
+### Step 5: centrelines from the LiDAR (10 Dec)
+
+`centrelines.py`, stage A step 10 (after the attributes, before crossings; `centreline: false` turns it off). The
+imagery part of step 5 (open water, the active braid) is still to come.
+
+- **Open channels** (river, stream, drain; flow paths keep their line): 1 m sections every 2 m; the extent from the
+  lower bank top to where the other side reaches the same height (`channel_product`'s bank rule, 0.1 m rise); valid
+  where both banks are found and the extent is 3 m wide or more; a line moves where half its sections are valid,
+  through the section centres smoothed over 20 m. A gorge (valley sides still rising) has no bank, so its line stays
+  on the thalweg (the Whirinaki at SH12).
+- **Braided rivers** (class river): the thalweg crosses the bed, so sections square to it ran along the Ashley and the
+  first centrelines were 1.6-2x the thalweg's length. Now: the river's lines joined into strokes (the straightest
+  continuation at confluences), longest first; sections every 10 m, 600 m either side, square to an axis smoothed
+  over 300 m and iterated once on the centreline found; height above the thalweg's bed (20th percentile over 150 m);
+  the extent is the outermost active bed (at most 1 m above the bed) across bars and islands up to 50 m wide, stopped
+  by a barrier (more than 2.5 m: stopbank or terrace); a section running to its end is left out. Braided where, within
+  500 m, half the sections are 50 m wide or more with 2 threads or more (low points 0.3 m below the ground either
+  side); the line then runs through the extent's centres, smoothed over 100 m.
+- **Braids absorbed:** any other line 90 % inside a braidplain is dropped (layer `braids`) and the lines that met it
+  joined to the braidplain centreline; a braidplain centreline's loose end inside the braidplain is joined to the
+  nearest other within 150 m (the Ashley's OSM pieces 12 and 18 m apart, 75 m once the braid between them went).
+- **Connections:** ends at a node move together; a node on another line part-way goes to that line's nearest point;
+  an unmoved line is extended by a straight piece. A centreline more than 1.15x the thalweg's length (a zigzag: 1 % of
+  lines were 1.4-1.5x at 10 m smoothing) is left on the thalweg.
+- Bed, bank and hydro-flattening attributes stay the thalweg's. New per line: `centreline` (`braidplain centre`,
+  `channel centre`, `unchanged`), `braided`, `centre_shift_m`, `extent_width_m`, `braid_threads`. Layers
+  `channels_thalweg` (the moved lines before), `centreline_extent`, `braids`.
+
+**Results** (`sh12_v2d`, `ashley_655_v2d`, `c4383_d`, against v2c):
+
+| | SH12 | Ashley | 4383 |
+|---|---|---|---|
+| channel centre km (median shift) | 74.7 (1.2 m) | 258.9 (1.0 m) | 782.1 (1.6 m) |
+| braidplain centre km (median shift; width) | 0 | 18.0 (63 m; Ashley 197 m, Kowai S. Br. 115 m) | 0 |
+| unchanged km | 94.3 | 132.1 | 590.9 |
+| left on the thalweg as zigzags (lines) | 36 | 54 | 369 |
+| network km | 169.0 -> 169.8 | 408.9 -> 405.0 | 1373.0 -> 1381.3 |
+| crossings / structures | 52 / 43 -> 52 / 43 | 397 / 356 -> 399 / 357 | 276 / 265 -> 275 / 263 |
+| free line ends | 481 -> 479 | 827 -> 814 | 4497 -> 4453 |
+
+- Moved lines are 1 % shorter than their thalwegs (median ratio 0.99); the network grows only by the straight
+  pieces joining unmoved lines to moved nodes (SH12 1.8, Ashley 2.2, 4383 17.8 km).
+- No braiding found at SH12 or 4383 (the Whirinaki is single-thread); the Ashley braided over 15.7 km, the Kowai
+  South Branch 1.7 km.
+- Known: 4 / 19 / 81 lines cross themselves after the reconnection (an end moved behind its line's last vertex); the
+  braidplain extents are ragged where the bed is not bounded (review layer only). Stage A 1.5, 2.4, 10.0 min.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
