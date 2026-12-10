@@ -72,6 +72,49 @@ def _catchment(root):
     return cd
 
 
+class _ConstModel:
+    """A stand-in class model: the same probability of stream for every reach."""
+    def __init__(self, p):
+        self.p = p
+
+    def predict_proba(self, X):
+        return np.c_[np.full(len(X), 1 - self.p), np.full(len(X), self.p)]
+
+
+def _class_model(tmp_path, p):
+    import pickle
+    from terrain_s2.ml import channel_class as CC
+    f = tmp_path / f"class_{p}.pkl"
+    with open(f, "wb") as h:
+        pickle.dump(dict(model=_ConstModel(p), features=list(CC.FEATURES), t_stream=0.8, t_drain=0.2), h)
+    return f
+
+
+@pytest.mark.parametrize("p,expect", [(0.5, "flow path"), (0.1, "drain")])
+def test_stage_a_class_model(tmp_path, p, expect):
+    # the valley's channel is an OSM river; the side drain is detected and joined: its class is the model's, and
+    # undecided (0.5, between the thresholds) leaves it flow path
+    roads = gpd.GeoDataFrame(geometry=[L([(700, 0), (700, 1000)]), L([(1500, 0), (1500, 1000)])], crs=2193)
+    culvert = gpd.GeoDataFrame(dict(tier=["high"], p_structure=[0.9]), geometry=[L([(1500, 490), (1500, 510)])],
+                               crs=2193)
+    t1 = [_reach(L([(300, 500), (694, 500)])), _reach(L([(706, 500), (1000, 500)])),
+          _reach(L([(800, 600), (800, 545)]), cls="stream")]
+    t2 = [_reach(L([(1000, 500), (1494, 500)])), _reach(L([(1506, 500), (1985, 500)]))]
+    river = gpd.GeoDataFrame(dict(waterway=["river"], name=["Test River"]), geometry=[L([(100, 503), (1995, 503)])],
+                             crs=2193)
+    _tile(tmp_path, "T1", 0, t1, roads=roads, prob_boxes=[(797, 500, 803, 545)], waterways=river)
+    _tile(tmp_path, "T2", 1000, t2, crossings=culvert, roads=roads, coast=L([(1990, 0), (1990, 1000)]), waterways=river)
+    cd = _catchment(tmp_path)
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", log=lambda m: None,
+                         params=dict(class_model=str(_class_model(tmp_path, p))))
+    assert s["class_model"]["default"] == "flow path" and s["class_model"]["t_stream"] == 0.8
+    N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
+    det = N[N.channel_source == "detected"]
+    assert len(det) and set(det.class_v2) == {expect}
+    valley = N[(N.channel_source == "routed") & N.geometry.apply(lambda g: abs(g.centroid.y - 500) < 10)]
+    assert set(valley.class_v2) <= {"river"}                                    # OSM's river wins
+
+
 def test_stage_a_v2_routes_one_network_to_the_coast(tmp_path):
     roads = gpd.GeoDataFrame(geometry=[L([(700, 0), (700, 1000)]), L([(1500, 0), (1500, 1000)])], crs=2193)
     culvert = gpd.GeoDataFrame(dict(tier=["high"], p_structure=[0.9]), geometry=[L([(1500, 490), (1500, 510)])],
