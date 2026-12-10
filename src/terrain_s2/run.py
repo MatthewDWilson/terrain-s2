@@ -591,6 +591,9 @@ def network(dem, dsm=None, aoi=None, roads=None, params=None, out=None, **option
         written = {n: gpd.read_file(gpkg, layer=n) for n, _ in pyogrio.list_layers(gpkg)}
     if opts.get("crossing_model"):                       # ML-1 step 9: p_structure, p_bridge, recorded structures
         from .ml.apply import score_run
+        if "crossings" not in written:                   # none inside the AOI (e.g. a tile at sea): score the empty
+            c0 = cr[cr.intersects(core)]                 # layer, so the run still gets one (with the records)
+            written["crossings"] = c0 if c0.crs is not None else c0.set_crs(hcrs)
         tmp = NetworkResult(info=info, out=out, layers=written,
                             state=dict(w=w, dsm=dsm, res=res, net=net, sk=sk, fp=fp, rem=hand if fp is not None else None,
                                        rd=rd, cond=cond, ch=ch, cr=cr, aoi=aoi, crs=hcrs, ml_prob=ml_prob))

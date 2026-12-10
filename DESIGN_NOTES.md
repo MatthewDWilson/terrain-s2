@@ -2939,6 +2939,14 @@ post-processed into a model grid, so that a burn is handled appropriately at the
 than a cell is diluted by a cell mean, as f0fc19ea shows at 5 m). The products must therefore carry the burn's
 geometry and attributes (structure, cutline, width, inverts), not only the burned raster.
 
+### Fix: a tile with no crossing in its AOI (11 Dec)
+
+Stage C failed on `BX24_10000_0104` (in the 500 m band of the Avon/Ōtākaro review catchment, mostly sea: 17 reaches,
+all removed by cleaning, 0 km of channels) with `KeyError: 'crossings'`. An empty layer is not written to
+`network.gpkg`, and the crossing scorer expected one. `run.network` now scores the empty in-memory crossings (so the
+recorded structures are still added) and writes an empty `crossings` layer. Test: `test_no_crossings_in_the_tile`
+(the test scene with the AOI cut around its two crossings).
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
