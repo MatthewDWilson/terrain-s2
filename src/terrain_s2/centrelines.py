@@ -1,0 +1,332 @@
+"""Centrelines from the 1 m LiDAR (step 5, first part; Matt, 10 Dec 2026): stage A's lines follow the bed's lowest
+path (the thalweg), which wanders from bank to bank and, on a braided river, follows one braid. Matt asked for the
+centreline of open channels, and the centre of the braidplain on braided rivers (the braids move too much to be worth
+mapping). Imagery (open water, the active braid) is the later part of step 5.
+
+Each line of a class in ``cl_classes`` (flow paths keep their line) is cut by sections every ``cl_step_m``, and
+each section's extent found on the 1 m DEM:
+
+- **Braided** (lines of a class in ``braid_classes``, or with ``upa_m2`` at least ``braid_min_area_m2`` when set):
+  sections ``braid_half_m`` either side, every ``braid_step_m``, against the bed along the line (the section minima
+  within ``cl_bed_m`` of it, the 20th percentile over ``braid_bed_window_m`` along it). From the line, each side runs
+  out over the active bed (no more than ``braid_active_m`` above that bed), across bars and islands up to
+  ``braid_gap_m`` wide, and stops at a barrier (a stopbank or terrace: more than ``braid_barrier_m`` above the bed);
+  the extent is the outermost active bed either side. The threads are the low points within it at least
+  ``braid_thread_m`` below the ground either side (``scipy.signal.find_peaks`` prominence, on the profile smoothed
+  over 3 m). A line is braided where at least ``braid_share`` of its valid sections are ``braid_min_width_m`` wide or
+  more with ``braid_threads`` threads or more; its line then goes to the centre of the extent.
+- **Open channel** (every other line): sections ``cl_half_m`` either side (or the width + 10 m, up to
+  ``cl_half_max_m``, widened x 3 once where fewer than ``cl_min_valid`` of them hold the channel), the bed the lowest
+  point within ``cl_bed_m`` of the line, a bank top either side as in ``channel_product`` (the profile, having risen
+  ``cl_bank_rise_m``, rises less than that over the next ``cl_bank_run_m``); the extent runs from the lower bank top
+  to where the other side reaches the same height (the channel full to the lower bank). A section is valid where both
+  banks are found within it and the extent is at least ``cl_min_width_m`` wide (below that the thalweg is the centre).
+  A hydro-flattened river (flat water) has its flat surface between the banks, so its centre is the water's.
+
+A line is moved only where at least ``cl_min_valid`` of its sections are valid; elsewhere along it the offset is
+interpolated from the valid ones. The centres (absolute positions) are smoothed along the line by a moving average
+over ``cl_smooth_m`` (``braid_smooth_m`` on braided lines); a moved line that loops on itself is left as it was.
+**Connections are kept:** the ends meeting at a node move together (to the mean of the moved ends); a node on another
+line part-way (a tributary meeting it) goes to the nearest point of that line as drawn now (moved or not); a line
+that did not move is extended by a straight piece to its node's new position.
+
+Outputs (``centrelines``): the lines; per line ``centreline`` (``braidplain centre``, ``channel centre`` or
+``unchanged``), ``braided``, ``centre_shift_m`` (median distance moved), ``extent_width_m`` (median width of the
+extent), ``braid_threads`` (median); the extents as polygons (for review); a report.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_step_m=2.0, cl_half_m=20.0,
+                cl_half_max_m=150.0, cl_bed_m=2.0, cl_bank_rise_m=0.1, cl_bank_run_m=3.0, cl_min_width_m=3.0,
+                cl_min_valid=0.5, cl_smooth_m=10.0, cl_node_m=0.5,
+                braid_classes=("river",), braid_min_area_m2=None, braid_step_m=10.0, braid_half_m=600.0,
+                braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
+                braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0)
+METHODS = ("braidplain centre", "channel centre", "unchanged")
+
+
+def _stations(g, step):
+    """Distances along ``g`` (its ends included), the points there and unit normals (left of the drawn direction)."""
+    import shapely
+    L = g.length
+    t = np.unique(np.r_[0.0, np.arange(step / 2.0, L, step), L]) if L > step else np.array([0.0, L])
+    a = shapely.get_coordinates(shapely.line_interpolate_point(g, np.clip(t - 1.0, 0, L)))
+    b = shapely.get_coordinates(shapely.line_interpolate_point(g, np.clip(t + 1.0, 0, L)))
+    c = shapely.get_coordinates(shapely.line_interpolate_point(g, t))
+    d = b - a
+    n = np.hypot(d[:, 0], d[:, 1])
+    n[n == 0] = 1.0
+    return t, c, np.c_[-d[:, 1] / n, d[:, 0] / n]
+
+
+def _profiles(lines, step, halves, sample):
+    """Per line: (t, centres, normals, offsets, profiles (k, w)) from one call of ``sample``."""
+    geo, pts = [], []
+    for g, h in zip(lines, halves):
+        t, c, nrm = _stations(g, step)
+        o = np.arange(-h, h + 0.5, 1.0)
+        geo.append((t, c, nrm, o))
+        pts.append((c[:, None, :] + o[None, :, None] * nrm[:, None, :]).reshape(-1, 2))
+    z = sample(np.vstack(pts)) if pts else np.zeros(0)
+    out, p0 = [], 0
+    for t, c, nrm, o in geo:
+        n = len(c) * len(o)
+        out.append((t, c, nrm, o, z[p0:p0 + n].reshape(len(c), len(o))))
+        p0 += n
+    return out
+
+
+def _bank_index(side, bed, rise, run):
+    """Index of the bank top on one side (``side`` from the bed outwards), as ``channel_product._bank_top``; -1 if
+    the profile never rises ``rise`` above the bed or is still rising at the section's end."""
+    n = len(side)
+    up = np.flatnonzero(side >= bed + rise)
+    if not len(up):
+        return -1
+    for j in range(int(up[0]), n - run):
+        if side[j + 1:j + 1 + run].max() - side[j] < rise:
+            return j
+    return -1
+
+
+def channel_extent(p, P):
+    """(left, right) indices of an open channel's extent on profile ``p`` (the line at the middle), or None: from the
+    lower bank top to where the other side first reaches its height."""
+    w = len(p)
+    if not np.isfinite(p).all():
+        return None
+    mid = w // 2
+    b = int(round(P["cl_bed_m"]))
+    lo = max(mid - b, 0)
+    j = lo + int(np.argmin(p[lo:mid + b + 1]))
+    zb = p[j]
+    run = max(int(round(P["cl_bank_run_m"])), 1)
+    li = _bank_index(p[:j + 1][::-1], zb, P["cl_bank_rise_m"], run)
+    ri = _bank_index(p[j:], zb, P["cl_bank_rise_m"], run)
+    if li < 0 or ri < 0:
+        return None
+    zl, zr = p[j - li], p[j + ri]
+    if zl <= zr:
+        left = j - li
+        right = j + int(np.flatnonzero(p[j:j + ri + 1] >= zl)[0])
+    else:
+        right = j + ri
+        left = j - int(np.flatnonzero(p[:j + 1][::-1][:li + 1] >= zr)[0])
+    if right - left < P["cl_min_width_m"]:
+        return None
+    return left, right
+
+
+def braid_extent(p, zb, P):
+    """(left, right, threads) of the active bed around the middle of profile ``p``, against bed height ``zb``."""
+    from scipy.signal import find_peaks
+    w = len(p)
+    mid = w // 2
+    rem = p - zb
+    gap = int(round(P["braid_gap_m"]))
+
+    def walk(d):
+        last, k = mid, mid
+        while 0 <= k + d < w:
+            k += d
+            r = rem[k]
+            if not np.isfinite(r) or r > P["braid_barrier_m"]:
+                break
+            if r <= P["braid_active_m"]:
+                last = k
+            elif abs(k - last) > gap:
+                break
+        return last
+    left, right = walk(-1), walk(1)
+    seg = p[left:right + 1]
+    threads = 0
+    if right - left >= 3 and np.isfinite(seg).all():
+        ps = np.convolve(np.r_[seg[0], seg, seg[-1]], np.ones(3) / 3.0, mode="valid")
+        pk, _ = find_peaks(-ps, prominence=P["braid_thread_m"])
+        threads = int((rem[left:right + 1][pk] <= P["braid_active_m"]).sum())
+    return left, right, threads
+
+
+def _moving_average(xy, h, passes=2):
+    from .channel_product import _moving_average as ma
+    return ma(xy, h, passes)
+
+
+def _centre_line(t, c, nrm, off, valid, h):
+    """The moved line: offsets interpolated where not valid, centres smoothed (window 2h + 1 stations)."""
+    from shapely.geometry import LineString
+    tv = t[valid]
+    o = np.interp(t, tv, off[valid]) if len(tv) > 1 else np.full(len(t), off[valid][0])
+    xy = _moving_average(c + o[:, None] * nrm, h)
+    g = LineString(xy).simplify(0.1, preserve_topology=False)
+    return g, np.hypot(*(xy - c).T)
+
+
+def centrelines(geoms, cls, widths, upa, sample, P):
+    """(lines, attributes, extents, report): see the module docstring. ``sample(xy) -> z`` gives the 1 m DEM."""
+    from shapely.geometry import LineString, Polygon
+    from .channel_product import _lines
+    P = dict(DEFAULTS, **P)
+    lines = _lines(geoms)
+    n = len(lines)
+    cls = np.asarray(cls, object)
+    widths = np.asarray(widths, float) if widths is not None else np.full(n, np.nan)
+    upa = np.asarray(upa, float) if upa is not None else np.full(n, np.nan)
+    att = dict(centreline=np.array([METHODS[2]] * n, object), braided=np.zeros(n, bool),
+               centre_shift_m=np.zeros(n), extent_width_m=np.full(n, np.nan), braid_threads=np.zeros(n, int))
+    new = list(geoms)
+    extents = []
+    rep = dict(lines=n, moved=0, braided=0, looped=0)
+    if not P["centreline"] or not n:
+        return new, att, extents, rep
+    ok = np.array([g is not None and g.length >= 1.0 for g in lines])
+    elig = ok & np.isin(cls, list(P["cl_classes"]))
+    cand = elig & np.isin(cls, list(P["braid_classes"]))
+    if P.get("braid_min_area_m2"):
+        with np.errstate(invalid="ignore"):
+            cand |= elig & (upa >= P["braid_min_area_m2"])
+    moved = np.zeros(n, bool)
+    span = {}                                            # line -> (centres, normals, offsets of the edges, valid)
+    # braided: the active bed between barriers
+    ids = np.flatnonzero(cand)
+    prof = _profiles([lines[i] for i in ids], P["braid_step_m"], [P["braid_half_m"]] * len(ids), sample)
+    for i, (t, c, nrm, o, z) in zip(ids, prof):
+        mid = len(o) // 2
+        b = int(round(P["cl_bed_m"]))
+        with np.errstate(all="ignore"):
+            zmin = np.nanmin(z[:, mid - b:mid + b + 1], axis=1) if z.size else np.zeros(0)
+        zb = np.full(len(t), np.nan)
+        for k in range(len(t)):
+            near = np.abs(t - t[k]) <= P["braid_bed_window_m"] / 2.0
+            v = zmin[near][np.isfinite(zmin[near])]
+            if len(v):
+                zb[k] = np.percentile(v, 20)
+        L = np.zeros(len(t), int)
+        R = np.zeros(len(t), int)
+        th = np.zeros(len(t), int)
+        fin = np.isfinite(zb) & np.isfinite(z[:, mid])
+        for k in np.flatnonzero(fin):
+            L[k], R[k], th[k] = braid_extent(z[k], zb[k], P)
+        wid = (R - L).astype(float)
+        if not fin.any():
+            continue
+        braid = fin & (wid >= P["braid_min_width_m"]) & (th >= P["braid_threads"])
+        if braid.sum() / fin.sum() < P["braid_share"]:
+            continue
+        att["braided"][i] = True
+        att["braid_threads"][i] = int(np.median(th[fin]))
+        att["extent_width_m"][i] = float(np.median(wid[fin]))
+        h = max(int(round(P["braid_smooth_m"] / (2.0 * P["braid_step_m"]))), 0)
+        g, d = _centre_line(t, c, nrm, (o[L] + o[R]) / 2.0, fin, h)
+        span[i] = (c, nrm, o[L], o[R], fin, "braidplain")
+        new[i], att["centre_shift_m"][i] = g, float(np.median(d))
+        att["centreline"][i] = METHODS[0]
+        moved[i] = True
+    # open channels: bank to bank
+    ids = np.flatnonzero(elig & ~moved)
+    half = np.where(np.isfinite(widths), np.maximum(P["cl_half_m"], np.nan_to_num(widths) + 10.0), P["cl_half_m"])
+    half = np.minimum(np.round(half), P["cl_half_max_m"])
+    best = {}
+    for attempt in range(2):
+        if not len(ids):
+            break
+        prof = _profiles([lines[i] for i in ids], P["cl_step_m"], [half[i] for i in ids], sample)
+        retry = []
+        for i, (t, c, nrm, o, z) in zip(ids, prof):
+            ext = [channel_extent(z[k], P) for k in range(len(t))]
+            valid = np.array([e is not None for e in ext])
+            if i not in best or valid.mean() > best[i][-1].mean():
+                lo = np.array([o[e[0]] if e else 0.0 for e in ext])
+                hi = np.array([o[e[1]] if e else 0.0 for e in ext])
+                best[i] = (t, c, nrm, lo, hi, valid)
+            if attempt == 0 and valid.mean() < P["cl_min_valid"] and half[i] < P["cl_half_max_m"]:
+                retry.append(i)
+        for i in retry:
+            half[i] = min(half[i] * 3.0, P["cl_half_max_m"])
+        ids = np.array(retry, int)
+    h = max(int(round(P["cl_smooth_m"] / (2.0 * P["cl_step_m"]))), 0)
+    for i, (t, c, nrm, lo, hi, valid) in best.items():
+        if not valid.any() or valid.mean() < P["cl_min_valid"]:
+            continue
+        g, d = _centre_line(t, c, nrm, (lo + hi) / 2.0, valid, h)
+        span[i] = (c, nrm, lo, hi, valid, "channel")
+        att["extent_width_m"][i] = float(np.median((hi - lo)[valid]))
+        new[i], att["centre_shift_m"][i] = g, float(np.median(d))
+        att["centreline"][i] = METHODS[1]
+        moved[i] = True
+    for i in np.flatnonzero(moved):                      # a loop: left as it was
+        if not new[i].is_simple or new[i].is_empty:
+            new[i], moved[i] = lines[i], False
+            att["centreline"][i], att["braided"][i], att["centre_shift_m"][i] = METHODS[2], False, 0.0
+            span.pop(i, None)
+            rep["looped"] += 1
+    new = _reconnect(lines, new, moved, P["cl_node_m"])
+    for i, (c, nrm, lo, hi, valid, kind) in span.items():
+        if valid.sum() < 2:
+            continue
+        a = c[valid] + lo[valid, None] * nrm[valid]
+        b = c[valid] + hi[valid, None] * nrm[valid]
+        poly = Polygon(np.vstack([a, b[::-1]])).buffer(0)
+        if not poly.is_empty:
+            extents.append(dict(line=int(i), kind=kind, width_m=att["extent_width_m"][i], geometry=poly))
+    km = lambda m: round(float(sum(lines[i].length for i in np.flatnonzero(m))) / 1000, 3)
+    rep.update(moved=int(moved.sum()), braided=int(att["braided"].sum()),
+               km={k: km(att["centreline"] == k) for k in METHODS}, braided_km=km(att["braided"]),
+               shift_median_m={k: round(float(np.median(att["centre_shift_m"][att["centreline"] == k])), 2)
+                               for k in METHODS[:2] if (att["centreline"] == k).any()})
+    return new, att, extents, rep
+
+
+def _reconnect(lines, new, moved, tol):
+    """Keep the connections after some lines moved (see the module docstring)."""
+    from scipy.spatial import cKDTree
+    from shapely import STRtree
+    from shapely.geometry import LineString, Point
+    from .connectivity import _UF
+    moved = np.asarray(moved, bool)
+    ok = [i for i, g in enumerate(lines) if g is not None]
+    if not moved.any() or not ok:
+        return new
+    ends = np.array([[lines[i].coords[0][:2], lines[i].coords[-1][:2]] for i in ok]).reshape(-1, 2)
+    who = [(i, e) for i in ok for e in (0, 1)]
+    uf = _UF(len(ends))
+    for a, b in cKDTree(ends).query_pairs(tol):
+        uf.union(a, b)
+    groups = {}
+    for k in range(len(ends)):
+        groups.setdefault(uf.find(k), []).append(k)
+    tree = STRtree([lines[i] for i in ok])
+    coords = {i: [tuple(xy[:2]) for xy in new[i].coords] for i in ok}
+    for ks in groups.values():
+        pos = ends[ks].mean(axis=0)
+        members = [who[k] for k in ks]
+        mine = {i for i, _ in members}
+        mvd = [(i, e) for i, e in members if moved[i]]
+        hosts = [ok[int(h)] for h in tree.query(Point(pos), predicate="dwithin", distance=tol)]
+        hosts = [j for j in hosts if j not in mine]
+        if not mvd and not any(moved[j] for j in hosts):
+            continue
+        target = None
+        for j in sorted(hosts, key=lambda j: not moved[j]):     # met part-way: stay on that line, moved or not
+            gj = new[j]
+            q = gj.interpolate(gj.project(Point(pos)))
+            target = (q.x, q.y)
+            break
+        if target is None:
+            target = tuple(np.mean([coords[i][0 if e == 0 else -1] for i, e in mvd], axis=0))
+        for i, e in members:
+            cs = coords[i]
+            if moved[i]:
+                cs[0 if e == 0 else -1] = target
+            elif np.hypot(cs[0 if e == 0 else -1][0] - target[0], cs[0 if e == 0 else -1][1] - target[1]) > 1e-3:
+                if e == 0:
+                    cs.insert(0, target)
+                else:
+                    cs.append(target)
+    out = list(new)
+    for i in ok:
+        if len(coords[i]) >= 2:
+            out[i] = LineString(coords[i])
+    return out

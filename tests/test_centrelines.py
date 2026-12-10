@@ -1,0 +1,107 @@
+import numpy as np
+from shapely.geometry import LineString as L, Point
+
+from terrain_s2 import centrelines as CL
+
+
+def _sampler(zfun):
+    return lambda xy: zfun(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1])
+
+
+def _trapezoid(x, y):
+    """A channel along y = 0: flat bed 6 m wide with a thalweg notch at y = 2.5, banks rising to 1 m at |y| = 5."""
+    z = np.clip((np.abs(y) - 3.0) * 0.5, 0.0, 1.0)
+    return np.where(np.abs(y - 2.5) < 0.5, -0.05, z)
+
+
+def _braided(x, y):
+    """A braided bed between stopbanks at |y| = 200 (3 m), threads at y = -150, -60, 30, 120, bars 0.2 m, an island
+    1.5 m high at 60 < y < 100, the land outside lower than the bed; sloping down along x."""
+    a = np.abs(y)
+    z = np.full(np.shape(y), 0.2)
+    for c in (-150.0, -60.0, 30.0, 120.0):
+        z = np.where(np.abs(y - c) < 5.0, -0.5, z)
+    z = np.where((y > 60) & (y < 100), 1.5, z)
+    z = np.where((a >= 200) & (a < 206), 3.0, z)
+    z = np.where(a >= 206, -1.0, z)
+    return z - 0.002 * x
+
+
+def _floodplain_river(x, y):
+    """One river 20 m wide with banks 0.6 m high on a flat floodplain to |y| = 600."""
+    a = np.abs(y)
+    return np.where(a < 10, -0.6 + 0.01 * a, 0.0) + np.where(a > 600, 5.0, 0.0)
+
+
+def test_an_open_channel_line_moves_to_the_middle_between_the_banks():
+    g = L([(0, 2.5), (200, 2.5)])
+    new, att, ext, rep = CL.centrelines([g], ["stream"], [np.nan], [np.nan], _sampler(_trapezoid), {})
+    assert att["centreline"][0] == "channel centre" and not att["braided"][0]
+    ys = np.array(new[0].coords)[:, 1]
+    assert np.abs(ys).max() < 0.5
+    assert abs(att["extent_width_m"][0] - 10.0) <= 1.0
+    assert 2.0 <= att["centre_shift_m"][0] <= 3.0
+    assert ext and ext[0]["kind"] == "channel"
+
+
+def test_a_braided_line_moves_to_the_centre_of_the_braidplain():
+    g = L([(0, -150), (2000, -150)])
+    new, att, ext, rep = CL.centrelines([g], ["river"], [10.0], [np.nan], _sampler(_braided), {})
+    assert att["braided"][0] and att["centreline"][0] == "braidplain centre"
+    assert att["braid_threads"][0] >= 3
+    ys = np.array(new[0].coords)[:, 1]
+    assert np.abs(ys).max() < 5.0
+    assert 380 <= att["extent_width_m"][0] <= 400
+    assert rep["braided"] == 1
+
+
+def test_a_single_river_on_a_wide_floodplain_is_not_braided():
+    g = L([(0, 3), (1000, 3)])
+    new, att, ext, rep = CL.centrelines([g], ["river"], [np.nan], [np.nan], _sampler(_floodplain_river), {})
+    assert not att["braided"][0]
+    assert att["centreline"][0] == "channel centre"
+    assert np.abs(np.array(new[0].coords)[:, 1]).max() < 1.0
+
+
+def test_flow_paths_and_channels_too_narrow_stay():
+    g = L([(0, 2.5), (200, 2.5)])
+    new, att, _, _ = CL.centrelines([g], ["flow path"], [np.nan], [np.nan], _sampler(_trapezoid), {})
+    assert new[0].equals(g) and att["centreline"][0] == "unchanged"
+    narrow = lambda x, y: np.clip(np.abs(y - 2.5), 0, 1.0)                    # a V ditch 2 m wide
+    new, att, _, _ = CL.centrelines([g], ["drain"], [np.nan], [np.nan], _sampler(narrow), {})
+    assert att["centreline"][0] == "unchanged"
+
+
+def test_connections_are_kept_when_lines_move():
+    a = L([(0, 2.5), (200, 2.5)])                    # moved
+    b = L([(200, 2.5), (300, 2.5)])                  # moved, downstream of a
+    trib = L([(100, 60), (100, 2.5)])                # a flow path meeting a part-way: not moved
+    side = L([(300, 2.5), (300, -60)])               # a flow path from b's end: not moved
+    new, att, _, _ = CL.centrelines([a, b, trib, side], ["stream", "stream", "flow path", "flow path"],
+                                    [np.nan] * 4, [np.nan] * 4, _sampler(_trapezoid), {})
+    assert list(att["centreline"]) == ["channel centre", "channel centre", "unchanged", "unchanged"]
+    assert Point(new[0].coords[-1]).distance(Point(new[1].coords[0])) < 1e-6
+    assert Point(new[2].coords[-1]).distance(new[0]) < 1e-6           # the tributary ends on the moved line
+    assert new[2].coords[0] == trib.coords[0]
+    assert Point(new[3].coords[0]).distance(Point(new[1].coords[-1])) < 1e-6
+    assert np.abs(new[0].coords[-1][1]) < 0.5
+
+
+def test_a_moved_line_meeting_an_unmoved_line_part_way_stays_on_it():
+    a = L([(0, 2.5), (200, 2.5)])                    # moved
+    host = L([(200, -60), (200, 60)])                # a flow path across a's end: not moved
+    new, att, _, _ = CL.centrelines([a, host], ["stream", "flow path"], [np.nan] * 2, [np.nan] * 2,
+                                    _sampler(_trapezoid), {})
+    assert att["centreline"][0] == "channel centre"
+    assert Point(new[0].coords[-1]).distance(host) < 1e-6
+    assert new[1].equals(host)
+
+
+def test_extents():
+    from terrain_s2.centrelines import braid_extent, channel_extent
+    y = np.arange(-20, 21, 1.0)
+    e = channel_extent(_trapezoid(np.zeros_like(y), y + 2.5), dict(CL.DEFAULTS))
+    assert e is not None and 10 <= (e[1] - e[0]) <= 11                 # banks at y = +-5, sampled at half metres
+    y = np.arange(-600, 601, 1.0)
+    l_, r_, th = braid_extent(_braided(np.zeros_like(y), y), -0.5, dict(CL.DEFAULTS))
+    assert th == 4 and y[l_] <= -195 and y[r_] >= 195

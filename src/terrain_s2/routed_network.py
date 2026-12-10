@@ -62,8 +62,12 @@ detected channels decide where it runs and how far up it goes:
    smoothed at output, ends and junctions fixed and kept in the bed (the raw lines in ``channels_raw`` and
    ``mapped_raw``, linked by ``reach_id``), then ``bed_elevation`` (and ``bed_start``, ``bed_end``),
    ``bank_elevation``, ``hydroflattened``, ``bed_estimate_method`` and ``confidence`` per reach from 1 m cross-sections
-   every 5 m (``xs_layer: true`` writes them as the layer ``cross_sections``). Widths, crossings and structures use the
-   smoothed lines.
+   every 5 m (``xs_layer: true`` writes them as the layer ``cross_sections``). Widths use the smoothed lines.
+10. **Centrelines** (``centrelines``, step 5 from the LiDAR; Matt, 10 Dec 2026): open channels moved to the middle
+   between their banks, braided rivers to the centre of the braidplain (the active bed between stopbanks or
+   terraces), connections kept; ``centreline``, ``braided``, ``centre_shift_m``, ``extent_width_m`` per line; the
+   bed attributes stay the thalweg's; the lines as they were in ``channels_thalweg``, the extents in
+   ``centreline_extent``. Crossings and structures use the moved lines. ``centreline: false`` turns it off.
 
 ``trace`` reports, for given points (e.g. the SH12 culvert), what each stage has near them.
 """
@@ -1172,7 +1176,8 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     from .catchment_refine import DEFAULTS as RD
     from . import channel_product as CP
     from . import channel_matching as CM
-    P = dict(CM.DEFAULTS, **dict(CP.DEFAULTS, **dict(RD, **P)))
+    from . import centrelines as CLN
+    P = dict(CLN.DEFAULTS, **dict(CM.DEFAULTS, **dict(CP.DEFAULTS, **dict(RD, **P))))
     cat = gpd.read_file(cd / "catchment.gpkg", layer="catchment").to_crs(2193)
     catchment = cat.geometry.iloc[0]
     fixed = _layer(cd / "catchment.gpkg", "catchment_final")      # from the reconciliation (two passes): used as is
@@ -1523,6 +1528,23 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         for k_, v_ in CP.attributes(list(N.geometry), N.width_m.to_numpy(float), sampler, P, xs_rows).items():
             N[k_] = v_
         N["width_m"], N["width_source"] = CP.flat_widths(N.width_m, N.width_source, N.hydroflattened, N.flat_width_m)
+    # 10. centrelines (step 5 from the LiDAR, 10 Dec): open channels to the middle between their banks, braided rivers
+    # to the centre of the braidplain, connections kept; the bed attributes above stay the thalweg's; the lines before
+    # (``channels_thalweg``) and the extents (``centreline_extent``) kept for review
+    cl_rep, N_thal, EXT = {}, None, None
+    if P["centreline"] and len(N):
+        N_thal = N[["reach_id", "class_v2", "geometry"]].copy()
+        geoms, cl_att, cl_ext, cl_rep = CLN.centrelines(list(N.geometry), N.class_v2.to_numpy(),
+                                                       N.width_m.to_numpy(float), N.upa_m2.to_numpy(float), sampler, P)
+        N = N.set_geometry(gpd.GeoSeries(geoms, index=N.index, crs=2193))
+        for k_, v_ in cl_att.items():
+            N[k_] = v_
+        N_thal = N_thal[(N.centreline != CLN.METHODS[2]).to_numpy()]
+        if cl_ext:
+            EXT = gpd.GeoDataFrame(cl_ext, geometry="geometry", crs=2193)
+            EXT["reach_id"] = N.reach_id.to_numpy()[EXT.line.to_numpy()]
+            EXT = EXT.drop(columns="line")
+        log(f"centrelines: {cl_rep}")
     X = network_crossings(N, roads, cross, P)
     from .structures_layer import structures
     ST = structures(X, N, cross, roads, dem_files, P, model_set=P.get("model_set_name"))
@@ -1571,7 +1593,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                   needs_structure=int(X.needs_structure.sum()) if len(X) else 0,
                                   needs_structure_on_flow_paths=int((X.needs_structure & (X.cls == "flow path")).sum())
                                   if len(X) else 0),
-                   smoothing=smooth_rep,
+                   smoothing=smooth_rep, centrelines=cl_rep,
                    attributes=dict(
                        hydroflattened_km=km(N[N.hydroflattened]) if "hydroflattened" in N else 0.0,
                        method_km={k: km(N[N.bed_estimate_method == k]) for k in CP.METHODS}
@@ -1592,6 +1614,10 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             N_raw.to_file(f, layer="channels_raw", driver="GPKG")
         if Mp_raw is not None:
             Mp_raw.to_file(f, layer="mapped_raw", driver="GPKG")
+        if N_thal is not None and len(N_thal):    # the moved lines as they were (thalweg), and their extents
+            N_thal.to_file(f, layer="channels_thalweg", driver="GPKG")
+        if EXT is not None and len(EXT):
+            EXT.to_file(f, layer="centreline_extent", driver="GPKG")
         if xs_rows:
             from shapely.geometry import LineString as _LS
             XS = pd.DataFrame(xs_rows)
