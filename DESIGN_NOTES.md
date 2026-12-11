@@ -3181,6 +3181,26 @@ Found in the checks (for Matt's review):
 - **False braiding at Waipu:** 1.4 km of the Waihoihoi River (22 km²; 4-5 "threads", probably floodplain drains).
   Ōtaki (lower river) and Waitaha braiding is real.
 
+### Catchment exit snapped to the routed flow (11 Dec)
+
+At Ōtaki the catchment from the LiDAR traced 0.005 km²: the exit was the lowest cell within 10 m of the OSM
+waterway's exit, and the routed river passed 20 m away. `catchment_refine.snap_exit` now takes the cell with the
+largest upstream area within `exit_snap_m` = 50 m (inside MfE's polygon where any cell is), a pour point snapped to
+the flow. Branch `stage2/outlets`; test `test_snap_exit`. Stage A rerun (`<site>_o`):
+
+| | before | after |
+|---|---|---|
+| Ōtaki | MfE kept (0.005 km², IoU 0) | LiDAR 356.8 km² (MfE 349.7), IoU 0.955, exit snapped 45.5 m; network in catchment 1632 -> 1677 km |
+| Kaikokopu, Avon | MfE kept | unchanged (other causes, below) |
+| SH12, Waipu, Waitaha | LiDAR | identical |
+| Kaupokonui | LiDAR 144.25 km², IoU 0.934 | 144.25 km², IoU 0.934 |
+| Ashley 655 | LiDAR 102.6 km², IoU 0.871 | 103.7 km², IoU 0.864; network in catchment 360 -> 367 km |
+
+Ōtaki's catchment meets the window's edge over 1.0 km (`window_m` 1500 m may be small there). Still open, for Matt:
+Kaikokopu's two LiDAR mouths (117 and 49 km², 2.3 km apart, both on MfE's boundary on unnamed OSM streams, neither at
+the mapped sea; the main OSM system goes to the smaller); Avon's exit into the estuary, where the boundary has no DEM
+for the reference level.
+
 ### Fix: a tile with no crossing in its AOI (11 Dec)
 
 Stage C failed on `BX24_10000_0104` (in the 500 m band of the Avon/Ōtākaro review catchment, mostly sea: 17 reaches,
