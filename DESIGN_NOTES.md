@@ -2945,7 +2945,10 @@ Stage C failed on `BX24_10000_0104` (in the 500 m band of the Avon/Ōtākaro rev
 all removed by cleaning, 0 km of channels) with `KeyError: 'crossings'`. An empty layer is not written to
 `network.gpkg`, and the crossing scorer expected one. `run.network` now scores the empty in-memory crossings (so the
 recorded structures are still added) and writes an empty `crossings` layer. Test: `test_no_crossings_in_the_tile`
-(the test scene with the AOI cut around its two crossings).
+(the test scene with the AOI cut around its two crossings). Stage B then failed on the same tile (no `channels`
+layer to read the CRS from): `scripts/stage_b.py` now records such a tile with no reaches, as `clean_tile` already did
+for an empty layer, and stage A uses stage C's network for it. Test: `test_stage_b_tile_without_channels`. Tiles at sea
+will be common in the national run.
 
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 

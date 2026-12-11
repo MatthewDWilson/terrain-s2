@@ -35,7 +35,9 @@ def one(args):
         net = run / "network.gpkg"
         if not net.exists():
             return dict(tile=tile, error="no run")
-        crs = pyogrio.read_info(net, layer="channels")["crs"]
+        if "channels" not in {n for n, _ in pyogrio.list_layers(net)}:
+            return dict(tile=tile, reaches=0)               # no channel in the tile (e.g. at sea): nothing to clean
+        crs =pyogrio.read_info(net, layer="channels")["crs"]
         aoi_g = gpd.read_file(b / "aoi.geojson")
         aoi = aoi_g.to_crs(crs).union_all()
         win = tuple(aoi_g.to_crs(2193).union_all().buffer(500).bounds)
