@@ -8,7 +8,8 @@ channels below MHWS. Here:
 1. **A larger window**: the catchment plus ``window_m``, on stage A's conditioned 5 m DEM (``coarse_dem``: channels
    burned by evidence, culverts cut), enclosed holes filled, breached by least cost.
 2. **The exit**: where the main OSM waterway leaves the MfE polygon (``routed_network.osm_outlet``), else the routing's
-   mouth (``choose_outlet``).
+   mouth (``choose_outlet``), snapped to the routed flow: the cell with the largest upstream area within
+   ``exit_snap_m``, inside the polygon where possible (``snap_exit``).
 3. **Downstream to below spring high water, along the channel only**: the reference level is the median height of the
    MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows); the path goes down the
    routed flow from the exit until the ground around it (the median within ``flank_m``) is ``extend_drop_m`` below that
@@ -33,7 +34,7 @@ import numpy as np
 
 DEFAULTS = dict(refine_catchment=True, window_m=1500.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
                 flank_m=25.0, flat_m=0.02, join_jump=0.2, join_min_km2=0.5, refine_min_km2=0.5, refine_max_change=0.3,
-                refine_min_iou=0.7)
+                refine_min_iou=0.7, exit_snap_m=50.0)
 
 
 def _cell(T, shape, x, y):
@@ -92,6 +93,25 @@ def trace_down(idxs_ds, start, max_cells):
     return np.asarray(out, int)
 
 
+def snap_exit(xy, T, valid, upa, inside, P):
+    """The exit cell (row, col) for the point ``xy``: the cell with the largest upstream area (``upa``, on the routing)
+    within ``exit_snap_m``, among those inside MfE's polygon (``inside``) if any are, else among all valid cells; a
+    pour point snapped to the flow, so the path and the catchment start on the river. The lowest cell near the OSM
+    exit missed the Ōtaki's routed channel 20 m away and drained 0.005 km² (11 Dec). None when no cell is valid."""
+    r0, c0 = _cell(T, valid.shape, *xy)
+    k = max(1, int(np.ceil(P["exit_snap_m"] / abs(T.a))))
+    rr, cc = np.mgrid[max(r0 - k, 0):min(r0 + k + 1, valid.shape[0]), max(c0 - k, 0):min(c0 + k + 1, valid.shape[1])]
+    x, y = T.c + (cc + 0.5) * T.a, T.f + (rr + 0.5) * T.e
+    ok = valid[rr, cc] & (np.hypot(x - xy[0], y - xy[1]) <= P["exit_snap_m"])
+    if not ok.any():
+        return None
+    if (ok & inside[rr, cc]).any():
+        ok &= inside[rr, cc]
+    a = np.where(ok, upa[rr, cc], -np.inf)
+    j = np.unravel_index(int(np.argmax(a)), a.shape)
+    return int(rr[j]), int(cc[j])
+
+
 def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P, log=print):
     import pyflwdir
     from rasterio.features import rasterize, shapes
@@ -129,15 +149,14 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     else:
         rec["exit_method"] = "osm"
         rec["waterway"] = orec.get("waterway")
-    r0, c0 = _cell(T, shape, *oxy)
-    k = 2                                         # the lowest valid cell within 10 m of the exit
-    rr, cc = np.mgrid[max(r0 - k, 0):min(r0 + k + 1, shape[0]), max(c0 - k, 0):min(c0 + k + 1, shape[1])]
-    zz = np.where(valid[rr, cc], z[rr, cc], np.inf)
-    j = np.unravel_index(int(np.argmin(zz)), zz.shape)
-    if not np.isfinite(zz[j]):
+    flw = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
+    upa = flw.upstream_area("m2").ravel()
+    rc = snap_exit(oxy, T, valid, upa.reshape(shape), cm, P)
+    if rc is None:
         return None, None, dict(rec, reason="no DEM at the exit"), None
-    r0, c0 = int(rr[j]), int(cc[j])
+    r0, c0 = rc
     rec["exit_x"], rec["exit_y"] = _xy(T, r0, c0)
+    rec["exit_snapped_m"] = round(float(np.hypot(rec["exit_x"] - oxy[0], rec["exit_y"] - oxy[1])), 1)
     # 3. the reference level and the path downstream
     edge = cm & ndi.binary_dilation(~cm, structure=np.ones((3, 3), bool))
     er, ec = np.nonzero(edge & valid)
@@ -148,8 +167,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     z_ref = float(np.median(z[er[near], ec[near]]))
     target = z_ref - P["extend_drop_m"]
     rec.update(z_ref=round(z_ref, 2), z_target=round(target, 2))
-    flw = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
-    path = trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
+    path =trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
     fk = max(1, int(round(P["flank_m"] / res)))
     # open water: flat (within flat_m over 3 x 3 cells, on the LiDAR's own surface before breaching) and below the
     # reference level, or beside such cells (the path stops on reaching it, not after running along its shore)
@@ -178,8 +196,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
         if water[r, c]:
             stop, why = i, "open water (a flat surface below the reference level)"
             break
-    upa = flw.upstream_area("m2").ravel()
-    outside = np.array([not cm.ravel()[int(i)] for i in path])
+    outside =np.array([not cm.ravel()[int(i)] for i in path])
     def inside_share(i):                          # the share of the joining ground inside MfE's polygon
         add = (flw.basins(idxs=np.array([path[i]])) > 0) & ~(flw.basins(idxs=np.array([path[i - 1]])) > 0)
         return float((add & cm).sum()) / max(int(add.sum()), 1)

@@ -528,3 +528,24 @@ def test_confluence_stop():
     assert confluence_stop(path, upa, out, RD, lambda i: 0.1) == 2
     assert confluence_stop(path, upa, out, RD, lambda i: 0.9) is None
     assert confluence_stop(path, np.array([5e6, 5.1e6, 5.4e6, 5.5e6]), out, RD, lambda i: 0.0) is None
+
+
+def test_snap_exit():
+    """The exit snaps to the routed river (largest upstream area within exit_snap_m), inside MfE's polygon where it
+    can, not to the lowest cell beside the OSM point (Ōtaki, 11 Dec)."""
+    from affine import Affine
+    from terrain_s2.catchment_refine import DEFAULTS as RD
+    from terrain_s2.catchment_refine import snap_exit
+    T = Affine(5.0, 0, 0, 0, -5.0, 500.0)                       # 100 x 100 cells of 5 m
+    valid = np.ones((100, 100), bool)
+    upa = np.full((100, 100), 25.0)
+    upa[:, 54] = 3e8                                            # the river, 20 m east of the OSM point
+    upa[:, 70] = 9e8                                            # a larger river 100 m east: beyond 50 m
+    inside = np.ones((100, 100), bool)
+    xy = (252.5, 252.5)                                         # cell (49, 50)
+    assert snap_exit(xy, T, valid, upa, inside, RD)[1] == 54
+    inside[:, 53:] = False                                      # the river just outside the polygon, a stream inside
+    upa[:, 48] = 1e6
+    assert snap_exit(xy, T, valid, upa, inside, RD)[1] == 48
+    assert snap_exit(xy, T, valid, upa, np.zeros_like(inside), RD)[1] == 54   # nothing inside: the river
+    assert snap_exit(xy, T, np.zeros_like(valid), upa, inside, RD) is None
