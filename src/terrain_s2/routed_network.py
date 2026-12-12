@@ -1678,6 +1678,9 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                        connection_join_deg=[c["join"] for c in conns]),
                                   geometry=[c["geometry"] for c in conns], crs=2193)
             C_["channel"] = True if N.channel.dtype == bool else "True"
+            for k_ in N.columns:                   # the other flags (hydroflattened, mapped, ...): False, not NaN
+                if k_ not in C_ and N[k_].dtype == bool:
+                    C_[k_] = False
             N = gpd.GeoDataFrame(pd.concat([N, C_], ignore_index=True), geometry="geometry", crs=2193)
         log(f"centrelines: {cl_rep}")
     X = network_crossings(N, roads, cross, P)
