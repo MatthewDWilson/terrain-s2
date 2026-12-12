@@ -168,3 +168,25 @@ def test_extents():
     y = np.arange(-600, 601, 1.0)
     l_, r_, th = braid_extent(_braided(np.zeros_like(y), y), -0.5, dict(CL.DEFAULTS))
     assert th == 4 and y[l_] <= -195 and y[r_] >= 195
+
+
+def test_a_tributary_reaches_the_river_through_the_braids():
+    """Waitaha (Matt, 13 Dec): a tributary ending on a braid at the braidplain's edge goes on along the braid to the
+    river, not by a straight step 350 m to the centreline; a braid no route uses stays absorbed."""
+    river = L([(0, 0), (1000, 0)])
+    centre = L([(0, 50), (1000, 50)])                     # the braidplain centreline, 50 m from the river's old line
+    braid = L([(300, 400), (400, 200), (500, 0)])         # from the plain's edge to the river
+    dead = L([(300, 400), (100, 400)])                    # another braid, leading nowhere
+    trib = L([(300, 800), (300, 400)])
+    lines = [river, braid, trib, dead]
+    new = [centre, braid, trib, dead]
+    gone = np.array([False, True, False, True])
+    braided = np.array([True, False, False, False])
+    routed = CL._braid_routes(lines, new, gone, braided, dict(CL.DEFAULTS))
+    assert list(routed) == [False, True, False, False] and list(gone) == [False, False, False, True]
+    assert new[1].coords[0] == (300, 400) and Point(new[1].coords[-1]).distance(Point(500, 50)) < 1e-6
+    # no braid leads nearer than the tributary's own end: nothing kept, the straight step as before
+    far = [river, L([(300, 400), (300, 600)]), trib]
+    gone2 = np.array([False, True, False])
+    r2 = CL._braid_routes(far, [centre, far[1], trib], gone2, np.array([True, False, False]), dict(CL.DEFAULTS))
+    assert not r2.any() and gone2[1]

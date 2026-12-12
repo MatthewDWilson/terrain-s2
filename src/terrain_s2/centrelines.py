@@ -30,6 +30,11 @@ each section's extent found on the 1 m DEM:
   nearest point of the braidplain centrelines. A braidplain centreline's loose end inside a braidplain is extended
   to the nearest other braidplain centreline within ``braid_join_m`` (one river whose mapped pieces did not meet:
   the Ashley's OSM pieces 12 and 18 m apart, 75 m once the braid between them was absorbed).
+- **Braids kept as routes** (Matt, 13 Dec): a kept line that ends on an absorbed braid reaches the river through the
+  braids, not by a straight step to the centreline (Waitaha's tributaries jumped up to 500 m across ground with no
+  channel): the cheapest way over the absorbed braids to a braidplain centreline, the braids' length plus
+  ``braid_route_jump_x`` x the straight step from where the route leaves them (``_braid_routes``). The braids on a
+  route are kept (cut to the part it uses; ``braid_route``), the rest absorbed.
 - **Open channel** (every other line): sections ``cl_half_m`` either side (or the width + 10 m, up to
   ``cl_half_max_m``, widened x 3 once where fewer than ``cl_min_valid`` of them hold the channel), the bed the lowest
   point within ``cl_bed_m`` of the line, a bank top either side as in ``channel_product`` (the profile, having risen
@@ -62,7 +67,8 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
                 braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0,
                 braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2, braid_min_chain_m=300.0,
-                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0, braid_min_slope=0.001)
+                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0, braid_min_slope=0.001,
+                braid_route_jump_x=3.0)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -472,7 +478,13 @@ def centrelines(geoms, cls, widths, upa, sample, P):
             rep["looped"] += 1
     extents = [e for e in extents if moved[e["line"]]]
     raw = [g if g is not None and g.geom_type == "LineString" and not g.is_empty else None for g in geoms]
-    new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"])
+    routed = _braid_routes(raw, new, gone, moved & att["braided"], P)
+    att["braid_route"] = routed
+    for i in np.flatnonzero(routed):
+        raw[i] = new[i]                                  # a braid kept as a route: its ends are where the route runs
+    rep["braid_routes"] = int(routed.sum())
+    rep["braid_routes_km"] = round(float(sum(new[i].length for i in np.flatnonzero(routed))) / 1000, 3)
+    new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"], routed=routed)
     rep["braid_joins"] = _join_braided(new, moved & att["braided"], gone, plain, P) if plain is not None else 0
     for i, (c, nrm, lo, hi, valid, kind) in span.items():
         if valid.sum() < 2:
@@ -521,7 +533,132 @@ def _join_braided(new, braided, gone, plain, P):
     return joins
 
 
-def _reconnect(lines, new, moved, tol, gone=None, braided=None):
+def _braid_routes(lines, new, gone, braided, P):
+    """The braids a kept line reaches the river through (Matt, 13 Dec: Waitaha's tributaries met the braids at the edge
+    of the braidplain, and with the braids absorbed, their ends jumped up to 500 m in a straight line to the braidplain
+    centreline). Over the absorbed braids (``gone``; their own lines ``lines``, split where they meet each other or a
+    kept line's end), the cheapest way from each kept line's end on them to a braidplain centreline (``new`` of the
+    ``braided`` lines): the braids' length plus ``braid_route_jump_x`` x the straight step from where it leaves them to
+    the nearest point of a centreline (so the straight step from the line's own end, as before, when no braid leads
+    nearer). The braids on a route are kept (``gone`` cleared, in place), each cut to the part the route uses;
+    returns the mask of them."""
+    import shapely
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    from scipy.spatial import cKDTree
+    from shapely import STRtree
+    from shapely.geometry import LineString, Point
+    from shapely.ops import linemerge, nearest_points, substring
+    from .connectivity import _UF
+    n = len(lines)
+    routed = np.zeros(n, bool)
+    tol = P["cl_node_m"]
+    G = [i for i in np.flatnonzero(gone) if isinstance(lines[i], LineString) and lines[i].length > 0]
+    C = [new[j] for j in np.flatnonzero(braided) if isinstance(new[j], LineString) and not new[j].is_empty]
+    if not G or not C:
+        return routed
+    centre = shapely.union_all(C)
+    gtree = STRtree([lines[i] for i in G])
+    cuts = {i: {0.0, lines[i].length} for i in G}
+    a_, b_ = gtree.query([lines[i] for i in G], predicate="dwithin", distance=tol)
+    for a, b in zip(a_, b_):                              # where braids meet (crossing, or an end on another)
+        if a >= b:
+            continue
+        ga, gb = lines[G[a]], lines[G[b]]
+        x = ga.intersection(gb)
+        pts = [p for p in getattr(x, "geoms", [x]) if p.geom_type == "Point"] if not x.is_empty else []
+        for e in (ga.coords[0], ga.coords[-1], gb.coords[0], gb.coords[-1]):
+            q = Point(e)
+            if ga.distance(q) <= tol and gb.distance(q) <= tol:
+                pts.append(q)
+        for p in pts:
+            cuts[G[a]].add(ga.project(p))
+            cuts[G[b]].add(gb.project(p))
+    src = []                                              # kept lines' ends on a braid
+    for i in range(n):
+        g = lines[i]
+        if gone[i] or braided[i] or not isinstance(g, LineString) or g.is_empty:
+            continue
+        for e in (g.coords[0], g.coords[-1]):
+            p = Point(e)
+            js = gtree.query(p, predicate="dwithin", distance=tol)
+            for j in js:
+                cuts[G[j]].add(lines[G[j]].project(p))
+            if len(js):
+                src.append(p)
+    if not src:
+        return routed
+    segs, owner = [], []
+    for i in G:
+        d = sorted(cuts[i])
+        for s0, s1 in zip(d[:-1], d[1:]):
+            if s1 - s0 > 1e-6:
+                segs.append(substring(lines[i], s0, s1))
+                owner.append(i)
+    ends = np.array([[s.coords[0][:2], s.coords[-1][:2]] for s in segs]).reshape(-1, 2)
+    uf = _UF(len(ends))
+    for a, b in cKDTree(ends).query_pairs(max(tol, 1e-3)):
+        uf.union(a, b)
+    lab = np.array([uf.find(k) for k in range(len(ends))])
+    _, node = np.unique(lab, return_inverse=True)
+    nn = int(node.max()) + 1
+    sink = nn
+    pos = np.zeros((nn, 2))
+    pos[node] = ends
+    w = np.array([s.length for s in segs])
+    u, v = node[0::2], node[1::2]
+    edge = {}                                             # the shortest braid between two nodes
+    for k in range(len(segs)):
+        a, b = sorted((int(u[k]), int(v[k])))
+        if a != b and ((a, b) not in edge or w[k] < w[edge[(a, b)]]):
+            edge[(a, b)] = k
+    jump = np.array([centre.distance(Point(p)) for p in pos]) * P["braid_route_jump_x"]
+    ea = np.array([a for a, _ in edge], int)
+    eb = np.array([b for _, b in edge], int)
+    ew = np.array([w[k] for k in edge.values()])
+    M = coo_matrix((np.r_[ew, jump] + 1e-9, (np.r_[ea, np.arange(nn)], np.r_[eb, np.full(nn, sink)])),
+                   shape=(nn + 1, nn + 1)).tocsr()
+    _, pred = dijkstra(M, directed=False, indices=sink, return_predecessors=True)
+    ntree = cKDTree(pos)
+    use, last = set(), set()
+    for p in src:
+        d0, k0 = ntree.query([p.x, p.y])
+        if d0 > max(tol, 1.0):
+            continue
+        k = int(k0)
+        while pred[k] >= 0 and int(pred[k]) != sink:      # walk to where the route leaves the braids
+            q = int(pred[k])
+            use.add(edge[tuple(sorted((k, q)))])
+            k = q
+        if k != int(k0):
+            last.add(k)
+    by = {}
+    for k in use:
+        by.setdefault(owner[k], []).append(segs[k])
+    for i, parts in by.items():
+        g = linemerge(parts) if len(parts) > 1 else parts[0]
+        if g.geom_type != "LineString":                   # pieces of it apart: the whole braid
+            g = lines[i]
+        new[i] = g
+        gone[i] = False
+        routed[i] = True
+    for k in last:                                        # the route's last step: on to the nearest centreline point
+        p = Point(pos[k])
+        q = nearest_points(centre, p)[0]
+        if p.distance(q) <= tol:
+            continue
+        for i in np.flatnonzero(routed):
+            cs = [tuple(c[:2]) for c in new[i].coords]
+            if Point(cs[-1]).distance(p) <= max(tol, 1e-3):
+                new[i] = LineString(cs + [(q.x, q.y)])
+                break
+            if Point(cs[0]).distance(p) <= max(tol, 1e-3):
+                new[i] = LineString([(q.x, q.y)] + cs)
+                break
+    return routed
+
+
+def _reconnect(lines, new, moved, tol, gone=None, braided=None, routed=None):
     """Keep the connections after some lines moved and braids were absorbed (``gone``; see the module docstring).
     ``lines`` are the lines as they were (any LineString, zero length included). At each node (ends within ``tol``)
     the lines kept go to: the nearest point of a kept line they meet part-way; else the braided lines' moved ends
@@ -561,6 +698,8 @@ def _reconnect(lines, new, moved, tol, gone=None, braided=None):
         hosts_kept = [j for j in hosts if not gone[j]]
         mvd = [(i, e) for i, e in kept if moved[i]]
         to_gone = any(gone[i] for i, _ in members) or any(gone[j] for j in hosts)
+        if routed is not None and (any(routed[i] for i, _ in kept) or any(routed[j] for j in hosts_kept)):
+            to_gone = False                               # on a braid kept as a route: the route carries it on
         if not mvd and not any(moved[j] for j in hosts_kept) and not to_gone:
             continue
         target = None
