@@ -8,14 +8,15 @@ patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` 
 
 1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
    the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
-   (``hab``) is its DEM height above the bed of the ``bp_bed_k`` nearest stations, weighted by inverse distance squared
-   (the nearest station alone gave wedges of 1 m steps across the plain).
+   (``hab``) is its DEM height above the bed interpolated from the stations (a local plane, Gaussian weights of sigma ``bp_bed_sigma_m``,
+   on a grid of ``bp_bed_grid_m``, then bilinear; the nearest station alone gave wedges of 1 m steps across the plain).
 2. **Bare ground and water**: imagery not green (excess green 2G - R - B below ``bp_bare_exg``; NDVI below ``bp_ndvi``
    where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
    ``bp_local_m``: the gaps in a forest canopy are not gravel, and bluish forest in the Waitaha's imagery is no greener
-   than gravel), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Its pieces that touch
-   a braided centreline or the LiDAR's braidplain are the core (a gravel pit or a bare paddock away from the river is
-   not).
+   than gravel), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Opened by ``bp_open_m`` (a track or a thin strip
+   does not join a patch: on the Waitaha a gravel track joined a rush clearing in the forest), its pieces that touch a
+   braided centreline or the LiDAR's braidplain, with their edges and narrow channels back, are the core (a gravel pit
+   or a bare paddock away from the river is not).
 3. **Low vegetation** (lupins, Matt): ground the core closes over within ``bp_grow_m`` (bars and gaps between its
    channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) that is scrub, not
    pasture or bush (over ``bp_local_m``: median canopy below ``bp_veg_canopy_m``, median excess green below
@@ -36,7 +37,7 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_bed_pct=5.0, bp_bed_smooth_m=100.0, bp_hab_m=2.0, bp_veg_hab_m=2.5, bp_bare_exg=8.0, bp_ndvi=0.2,
                 bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
                 bp_min_area_m2=1000.0, bp_simplify_m=1.0, bp_local_m=10.0, bp_veg_exg=17.0, bp_veg_ndvi=0.5,
-                bp_hole_veg_share=0.5, bp_bed_k=8)
+                bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -102,17 +103,38 @@ def bed_heights(z, T, centres, P):
     bed = np.array([np.median(sb[tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy])
     cx = T.c + (np.arange(W) + 0.5) * res
     cy = T.f - (np.arange(H) + 0.5) * res
+    # the bed on a coarse grid: Gaussian-weighted stations (sigma bp_bed_sigma_m), the nearest beyond 3 sigma;
+    # then bilinear onto the cells (the nearest station alone gave wedges of 1 m steps across the plain)
+    from scipy.ndimage import map_coordinates
     hab = np.full((H, W), np.nan, np.float32)
-    kk = int(min(P["bp_bed_k"], len(bed)))
-    bedp = np.append(bed, np.nan)
-    for r0 in range(0, H, 256):                          # in strips: the query is the memory
-        X, Y = np.meshgrid(cx, cy[r0:r0 + 256])
-        d, k = tr.query(np.c_[X.ravel(), Y.ravel()], k=kk, distance_upper_bound=P["bp_max_dist_m"])
-        d, k = d.reshape(len(d), -1), k.reshape(len(k), -1)
-        w = np.where(np.isfinite(d), 1.0 / np.maximum(d, res) ** 2, 0.0)   # inverse distance: no wedges
-        with np.errstate(invalid="ignore", divide="ignore"):
-            b = (w * np.nan_to_num(bedp[k])).sum(axis=1) / w.sum(axis=1)
-        hab[r0:r0 + 256] = z[r0:r0 + 256] - b.reshape(X.shape)
+    g, sig = P["bp_bed_grid_m"], P["bp_bed_sigma_m"]
+    gx = np.arange(T.c, T.c + W * res + g, g)
+    gy = np.arange(T.f, T.f - H * res - g, -g)
+    GX, GY = np.meshgrid(gx, gy)
+    nodes = np.c_[GX.ravel(), GY.ravel()]
+    M = cKDTree(nodes).sparse_distance_matrix(tr, 3.0 * sig, output_type="coo_matrix")
+    w = np.exp(-0.5 * (M.data / sig) ** 2)
+    dx, dy, bb = xy[M.col, 0] - nodes[M.row, 0], xy[M.col, 1] - nodes[M.row, 1], bed[M.col]
+    S = lambda v: np.bincount(M.row, w * v, minlength=len(nodes))       # noqa: E731
+    sw = S(1.0)
+    ridge = sw * P["bp_bed_ridge_m"] ** 2               # a lone straight centreline says nothing across it
+    A = np.stack([np.stack([sw, S(dx), S(dy)], -1),
+                  np.stack([S(dx), S(dx * dx) + ridge, S(dx * dy)], -1),
+                  np.stack([S(dy), S(dx * dy), S(dy * dy) + ridge], -1)], -2)
+    rhs = np.stack([S(bb), S(dx * bb), S(dy * bb)], -1)
+    ok = sw > 1e-6                                      # a local plane: no bias at the ends of a reach on a slope
+    fit = np.full(len(nodes), np.nan)
+    if ok.any():
+        fit[ok] = np.linalg.solve(A[ok], rhs[ok][..., None])[:, 0, 0]
+    dn, kn = tr.query(nodes, distance_upper_bound=P["bp_max_dist_m"] + g)
+    near = np.where(np.isfinite(dn), bed[np.minimum(kn, len(bed) - 1)], np.nan)
+    gb = np.where(ok, fit, near).reshape(GX.shape)
+    for r0 in range(0, H, 512):
+        rows = (np.arange(r0, min(r0 + 512, H)) + 0.5) * res / g
+        cols = (np.arange(W) + 0.5) * res / g
+        R, Cc = np.meshgrid(rows, cols, indexing="ij")
+        b = map_coordinates(gb, [R, Cc], order=1, mode="nearest", cval=np.nan)
+        hab[r0:r0 + 512] = z[r0:r0 + 512] - b
     return hab
 
 
@@ -138,11 +160,15 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
             scrub &= ~(ndi.median_filter(np.nan_to_num(ndvi, nan=0.0), size=nb) >= P["bp_veg_ndvi"])
         veg = scrub & (hab <= P["bp_veg_hab_m"])
     cand = bare & low & ~road
-    lab, n = ndi.label(cand, structure=np.ones((3, 3), bool))
+    ro = max(1, int(round(P["bp_open_m"] / 2.0 / res)))   # thin links (a track, a strip) do not join a patch
+    dk = np.hypot(*np.mgrid[-ro:ro + 1, -ro:ro + 1]) <= ro
+    body = ndi.binary_opening(cand, structure=dk)
+    lab, n = ndi.label(body, structure=np.ones((3, 3), bool))
     if not n:
-        return np.zeros_like(cand), cand
+        return np.zeros_like(cand), np.zeros_like(cand)
     keep = np.unique(lab[seeds & (lab > 0)])
     core = np.isin(lab, keep[keep > 0])
+    core = cand & ndi.binary_dilation(core, structure=dk, iterations=2)    # its edges and narrow channels back
     r = max(1, int(round(P["bp_grow_m"] / res)))
     disk = np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r
     grown = ndi.binary_closing(np.pad(core, r), structure=disk)[r:-r, r:-r]
