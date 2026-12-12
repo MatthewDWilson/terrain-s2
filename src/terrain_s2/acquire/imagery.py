@@ -193,9 +193,12 @@ class ImagerySource:
         with ThreadPoolExecutor(max_workers=self.workers) as ex:
             return [r for r in ex.map(one, keep + unknown) if r is not None]
 
-    def surveys(self, bounds, regions=None, prefer: str = "newest", target=None):
+    def surveys(self, bounds, regions=None, prefer: str = "newest", target=None, fine_gsd=None):
         """Surveys covering ``bounds`` (EPSG:2193), in order: ``prefer="newest"`` or ``"date"`` (capture
-        midpoint closest to ``target``, a datetime or ISO string; newest when ``target`` is None)."""
+        midpoint closest to ``target``, a datetime or ISO string; newest when ``target`` is None). With ``fine_gsd``
+        (``"date"`` only; Matt, 13 Dec: the survey closest to the LiDAR unless it is coarse and a newer one is
+        better): when the first survey is coarser than ``fine_gsd`` and a later one is at ``fine_gsd`` or finer, the
+        nearest in time of those goes first."""
         bounds = tuple(float(v) for v in bounds)
         ll = le.to_lonlat(bounds)
         cols = self.collections(regions)
@@ -232,6 +235,16 @@ class ImagerySource:
                                      category=c.get("linz:geospatial_category"), licence=c.get("license"),
                                      providers=[p.get("name") for p in c.get("providers", []) if p.get("name")],
                                      items=items))
+        if fine_gsd is not None and prefer == "date" and tgt is not None and out and out[0].gsd is not None \
+                and out[0].gsd > fine_gsd:
+            m0 = midpoint(out[0].capture)
+            finer = [s for s in out[1:] if s.gsd is not None and s.gsd <= fine_gsd and m0 is not None
+                     and (midpoint(s.capture) or m0) > m0]
+            if finer:
+                out.remove(finer[0])
+                out.insert(0, finer[0])
+                for k, s in enumerate(out):
+                    s.index = k + 1
         return out
 
     def read(self, surveys, bounds, res: float = 0.5, _open=None) -> ImageryRead:

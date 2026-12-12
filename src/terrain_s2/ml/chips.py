@@ -66,10 +66,13 @@ def bands_for(cfg) -> tuple:
     return BANDS + ((OSM_BAND,) if cfg.get("osm_band") else ()) + (IMG_BANDS if cfg.get("rgb") else ())
 
 
-def imagery_raster(run, bundle, src=None, prefer="lidar", res=1.0, write=True):
+def imagery_raster(run, bundle, src=None, prefer="lidar", res=1.0, write=True, fine_gsd=None, out=None,
+                   nir=False):
     """``ml_rgb.tif``: aerial imagery (LINZ, ``acquire.imagery``) on the run's grid, 8-bit RGB with 0 as no data;
-    the survey closest to the tile's LiDAR capture (``prefer="lidar"``, what a model would be given) or the newest.
-    Returns the record of the surveys used."""
+    the survey closest to the tile's LiDAR capture (``prefer="lidar"``, what a model would be given; with
+    ``fine_gsd``, a newer finer survey before a coarse one: ``ImagerySource.surveys``) or the newest. The grid is the
+    run's ``features.tif``, else the tile's ``dem.tif`` at ``res``; ``out`` another file (and its ``.json``); ``nir``
+    keeps a fourth band, NIR, where the survey has one (0 elsewhere). Returns the record of the surveys used."""
     import json as _json
 
     import rasterio
@@ -77,8 +80,13 @@ def imagery_raster(run, bundle, src=None, prefer="lidar", res=1.0, write=True):
     from ..acquire import imagery as IM
     from .channel_labels import _horizontal
     run, bundle = Path(run), Path(bundle)
-    with rasterio.open(run / "features.tif") as s:
+    grid = run / "features.tif" if (run / "features.tif").exists() else bundle / "dem.tif"
+    with rasterio.open(grid) as s:
         T, crs, (h, w) = s.transform, _horizontal(s.crs), (s.height, s.width)
+    if abs(T.a - res) > 1e-9:                                                   # the DEM's extent at ``res``
+        from affine import Affine
+        w, h = int(round(w * T.a / res)), int(round(h * abs(T.e) / res))
+        T = Affine(res, 0.0, T.c, 0.0, -res, T.f)
     bounds = (T.c, T.f + h * T.e, T.c + w * T.a, T.f)
     cap, regions = None, set()
     try:
@@ -94,27 +102,37 @@ def imagery_raster(run, bundle, src=None, prefer="lidar", res=1.0, write=True):
     src = src or IM.ImagerySource()
     target = IM.midpoint(cap) if cap else None
     surveys = src.surveys(bounds, regions=sorted(regions) or None,
-                          prefer="date" if prefer == "lidar" and target is not None else "newest", target=target)
+                          prefer="date" if prefer == "lidar" and target is not None else "newest", target=target,
+                          fine_gsd=fine_gsd)
     if not surveys:
         return dict(surveys=[], valid=0.0)
     r = src.read(surveys, bounds, res=res)
+    nb = 4 if (nir and "NIR" in r.bands) else 3
     d = r.data[:3]
     ok = np.isfinite(d).all(axis=0)
     q = np.where(ok, np.clip(np.round(d), 1, 255), 0).astype(np.uint8)          # 0 is no data
+    if nb == 4:
+        n4 = r.data[3]
+        q = np.concatenate([q, np.where(np.isfinite(n4), np.clip(np.round(n4), 1, 255), 0).astype(np.uint8)[None]])
     if q.shape[1:] != (h, w):                                                   # the grids agree at 1 m; guard anyway
-        qq = np.zeros((3, h, w), np.uint8)
+        qq = np.zeros((nb, h, w), np.uint8)
         qq[:, :min(h, q.shape[1]), :min(w, q.shape[2])] = q[:, :h, :w]
         q = qq
+    path = Path(out) if out is not None else run / "ml_rgb.tif"
     if write:
-        with rasterio.open(run / "ml_rgb.tif", "w", driver="GTiff", height=h, width=w, count=3, dtype="uint8", crs=crs,
-                           transform=T, nodata=0, compress="deflate", tiled=True, photometric="RGB") as f:
+        with rasterio.open(path, "w", driver="GTiff", height=h, width=w, count=nb, dtype="uint8", crs=crs,
+                           transform=T, nodata=0, compress="deflate", tiled=True,
+                           **({"photometric": "RGB"} if nb == 3 else {})) as f:
             f.write(q)
-            for k, n in enumerate(IMG_BANDS):
+            for k, n in enumerate(IMG_BANDS + (("NIR",) if nb == 4 else ())):
                 f.set_band_description(k + 1, n)
     rec = dict(surveys=[x.slug for x in r.surveys], valid=round(float(ok.mean()), 4),
-               lidar_capture=list(cap) if cap else None)
+               lidar_capture=list(cap) if cap else None,
+               survey_records=[dict(survey=x.slug, capture=list(x.capture), gsd=x.gsd, product=x.product,
+                                    share=round(float((r.survey == x.index).mean()), 4), licence=x.licence)
+                               for x in r.surveys], res_m=res, bands=nb)
     if write:
-        (run / "ml_rgb.json").write_text(_json.dumps(rec, indent=1))
+        path.with_suffix(".json").write_text(_json.dumps(rec, indent=1))
     return rec
 
 

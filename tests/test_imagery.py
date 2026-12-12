@@ -86,6 +86,24 @@ def test_surveys_order_exclusions_and_only_the_items_needed(tmp_path):
     assert IM.gsd_of("auckland_2010-2011_0.125m") == 0.125 and IM.gsd_of("x_rgbnir") is None
 
 
+def test_a_newer_finer_survey_before_a_coarse_one_closest_to_the_lidar(tmp_path):
+    """Matt (13 Dec): the survey closest to the LiDAR, unless it is coarse and a newer one is better."""
+    f = _rgba(tmp_path / "a.tif", (100, 120, 80))
+    http = _catalogue(tmp_path, [
+        ("canterbury", "canterbury_2016_0.5m", ("2016-01-01T00:00:00Z", "2016-02-01T00:00:00Z"), "rural-aerial-photos", "rgb", {SHEET: f}),
+        ("canterbury", "canterbury_2019_0.3m", ("2019-01-01T00:00:00Z", "2019-02-01T00:00:00Z"), "rural-aerial-photos", "rgb", {SHEET: f}),
+        ("canterbury", "canterbury_2022_0.2m", ("2022-01-01T00:00:00Z", "2022-02-01T00:00:00Z"), "rural-aerial-photos", "rgb", {SHEET: f}),
+        ("canterbury", "canterbury_2012_0.3m", ("2012-01-01T00:00:00Z", "2012-02-01T00:00:00Z"), "rural-aerial-photos", "rgb", {SHEET: f}),
+    ])
+    src = _src(tmp_path, http)
+    box = (SX0 + 100, SY0 + 100, SX0 + 200, SY0 + 200)
+    s = src.surveys(box, regions=["canterbury"], prefer="date", target="2016-03-01")
+    assert s[0].slug == "canterbury_2016_0.5m"                                     # closest, without the rule
+    s = src.surveys(box, regions=["canterbury"], prefer="date", target="2016-03-01", fine_gsd=0.3)
+    assert [x.slug for x in s[:2]] == ["canterbury_2019_0.3m", "canterbury_2016_0.5m"]   # newer and finer, not 2012
+    assert [x.index for x in s] == [1, 2, 3, 4]
+
+
 def test_read_fills_survey_by_survey_and_respects_alpha(tmp_path):
     alpha = np.full((1440, 960), 255, np.uint8)
     alpha[:, :480] = 0                                 # the newer survey has no data on the sheet's west half
