@@ -23,7 +23,9 @@ channels below MHWS. Here:
    outlet design): ground of MfE's polygon that drains to another mouth (``other_mouths``: enough of it, mostly from
    the polygon, and at the sea: not ground draining inland off the window) is the same catchment when a channel joins it to the main system (a connected system of mapped
    lines and detected reaches running in both basins); its exit is where its flow leaves the polygon and its path runs
-   down the same way, from its own reference level. Mouths no channel joins are left out (they are other catchments).
+   down the same way, from its own reference level. An exit whose flow reaches the sea at the main mouth (the two
+   systems meet beyond the polygon, past the end of the main path: Kaikokopu) has no outlet of its own: the main
+   outlet moves down to where it joins (``same_mouth_km2``). Mouths no channel joins are left out (other catchments).
    ``other_outlets`` in the record; stage A routes to every outlet.
 4. **The catchment from the LiDAR**: every cell of the window whose flow, on the same routing, reaches the new outlet(s),
    with nothing excluded away from the river (Matt, 3 Dec: a corridor of 100 m around the path left a 200 m strip down
@@ -351,9 +353,33 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
                outlet_x=oxy2[0], outlet_y=oxy2[1])
     # 3b. other mouths (Matt, 12 Dec: NZ rivers often end in several mouths): ground of MfE's polygon draining to
     # another mouth, joined to the main system by a channel, is the same catchment with another outlet
-    outs, extra = [o], []
-    if P["multi_outlet"] and links is not None and len(links):
-        for m in other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec, zpit=z0, z_ref=z_ref):
+    extra = []
+    if P["multi_outlet"]:
+        mouths = other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec, zpit=z0, z_ref=z_ref)
+        # an exit reaching the sea at the main mouth is no outlet of its own: the main outlet moves down to where its
+        # flow joins the main path (Kaikokopu, 12 Dec: a second outlet at the end of its 1 km path sat 1.3 km inland)
+        big_ = shape[0] * shape[1]
+        main_tr = trace_down(flw.idxs_ds, o, big_)
+        pos = {int(cc): i for i, cc in enumerate(main_tr)}
+        conf = 0
+        for m in mouths:
+            if m["how"] == "the same mouth":
+                j = next((pos[int(cc)] for cc in trace_down(flw.idxs_ds, m["exit"], big_) if int(cc) in pos), None)
+                conf = max(conf, j or 0)
+        if conf > 0:
+            path = np.r_[path, main_tr[1:conf + 1]]
+            line = LineString([_xy(T, *divmod(int(i), shape[1])) for i in path])
+            o = int(path[-1])
+            oxy2 = _xy(T, *divmod(o, shape[1]))
+            rec.update(extend_m=round(float(line.length), 1), outlet_x=oxy2[0], outlet_y=oxy2[1],
+                       extend_stop=f"{why}; then to where the other system joins (the same mouth)",
+                       same_mouth_km2=round(sum(m["inside_km2"] for m in mouths if m["how"] == "the same mouth"), 3))
+        mouths = [m for m in mouths if m["how"] != "the same mouth"]
+    else:
+        mouths = []
+    outs = [o]
+    if mouths:
+        for m in mouths:
             ex_c = m["exit"]
             zr, rs = ref_level(*_xy(T, *divmod(ex_c, shape[1])))
             if zr is None:

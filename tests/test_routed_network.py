@@ -575,7 +575,8 @@ def test_stage_a_v4_two_mouths(tmp_path, linked):
 
 def test_stage_a_v4_a_side_channel_meeting_the_river_past_the_path(tmp_path):
     """Kaikokopu (12 Dec): the two systems meet beyond MfE's boundary, past where the main path stops. The side channel's
-    exit reaches the sea at the main mouth: it is an outlet of the same catchment (joined by the same mouth), not lost."""
+    exit reaches the sea at the main mouth: it is the same catchment (joined by the same mouth), with no outlet of its own:
+    the main outlet moves down to where it joins."""
     main = gpd.GeoDataFrame(dict(waterway=["river"], name=["Test River"]), geometry=[L([(50, 500), (2150, 500)])],
                             crs=2193)
     t1 = [_reach(L([(50, 500), (1000, 500)])), _reach(L([(300, 850), (1000, 850)]))]
@@ -594,9 +595,9 @@ def test_stage_a_v4_a_side_channel_meeting_the_river_past_the_path(tmp_path):
                          log=lambda m: None)
     c = s["catchment_area"]
     assert c["source"] == "lidar" and c["iou"] > 0.8, c
-    oo = c.get("other_outlets") or []
     assert any(m["reason"] == "joined (the same mouth)" for m in c["mouths"]), c["mouths"]
-    assert len(oo) >= 1 and len(gpd.read_file(cd / "network_a.gpkg", layer="outlet")) == 1 + len(s["outlet"].get("others", []))
+    assert not c.get("other_outlets") and c["same_mouth_km2"] > 0.1 and c["outlet_x"] > 1895, c
+    assert len(gpd.read_file(cd / "network_a.gpkg", layer="outlet")) == 1
 
 
 def test_stage_a_v4_onto_flat_water(tmp_path):
