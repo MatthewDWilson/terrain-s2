@@ -74,7 +74,8 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2, braid_min_chain_m=300.0,
                 braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0, braid_min_slope=0.001,
                 braid_route_jump_x=3.0, bc_station_m=10.0, bc_heading_m=20.0, bc_free_deg=30.0,
-                bc_turn_m=200.0, bc_join_m=200.0, bc_max_join_deg=90.0, bc_max_m=1500.0, bc_near_m=30.0)
+                bc_turn_m=200.0, bc_join_m=200.0, bc_max_join_deg=90.0, bc_max_m=1500.0, bc_near_m=30.0,
+                bc_max_turn_deg=90.0, bc_outside_m=10.0, bc_tries=400)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -569,7 +570,9 @@ def _connections(lines, new, gone, braided, plain, P):
     ``bc_station_m``) that costs least: the distance plus ``bc_turn_m`` x the turn from the line's own heading (its last
     ``bc_heading_m``) beyond ``bc_free_deg`` (a channel bends, it does not corner) plus ``bc_join_m`` x the angle at
     which it meets the centreline beyond ``bc_free_deg`` (scaled to ``bc_max_join_deg``, beyond which a point is not
-    taken: never upstream), within ``bc_max_m``. Lines whose end continues a braided line (the river itself) are left
+    taken: never upstream), within ``bc_max_m``. The connection must stay on the plain (at most ``bc_outside_m`` of it
+    off it: not across a bush island or a bank), and turns no more than ``bc_max_turn_deg`` unless no point allows
+    that (then the cheapest on the plain). Lines whose end continues a braided line (the river itself) are left
     to ``_reconnect``. The line's end counts as reaching the plain where it lies in it, or within ``bc_near_m`` of it on
     an absorbed braid or the river's old line. Cuts ``new`` in place; returns (connections [dict(geometry, line, turn,
     join)], the ends {(line, 1)} connected)."""
@@ -634,8 +637,20 @@ def _connections(lines, new, gone, braided, plain, P):
         cost = d + P["bc_turn_m"] * np.clip((turn - free) / (180.0 - free), 0, 1) \
             + P["bc_join_m"] * np.clip((join - free) / (P["bc_max_join_deg"] - free), 0, 1)
         cost[(d > P["bc_max_m"]) | (join > P["bc_max_join_deg"])] = np.inf
-        k = int(np.argmin(cost))
-        if not np.isfinite(cost[k]):
+        k = None
+        for cap in (P["bc_max_turn_deg"], 180.0):         # no corner if any point allows; else the least one
+            for k_ in np.argsort(cost)[:P["bc_tries"]]:
+                if not np.isfinite(cost[k_]):
+                    break
+                if turn[k_] > cap:
+                    continue
+                seg = LineString([(entry.x, entry.y), tuple(st[k_, :2])])
+                if seg.difference(plain).length <= P["bc_outside_m"]:   # across the plain, not islands or banks
+                    k = int(k_)
+                    break
+            if k is not None:
+                break
+        if k is None:
             new[i] = g
             continue
         conns.append(dict(geometry=LineString([(entry.x, entry.y), tuple(st[k, :2])]), line=int(i),

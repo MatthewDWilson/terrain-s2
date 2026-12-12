@@ -209,3 +209,20 @@ def test_a_line_entering_the_braidplain_gets_a_braid_connection():
     c = conns[0]["geometry"]
     assert c.coords[0] == (300, 200) and abs(c.coords[-1][1]) < 1e-6 and 350 <= c.coords[-1][0] <= 500
     assert conns[0]["turn"] < 45 and conns[0]["join"] < 75
+
+
+def test_a_braid_connection_goes_round_a_bush_island():
+    """Waitaha (13 Dec): connections crossed a bush island in the plain; one must stay on the plain."""
+    from shapely.geometry import box
+    river, centre = L([(0, 0), (1000, 0)]), L([(0, 0), (1000, 0)])
+    trib = L([(300, 600), (300, 150)])
+    up = L([(-300, 0), (0, 0)])
+    island = box(310, 30, 600, 170)                                      # bush, across every downstream diagonal
+    plain = box(0, -200, 1000, 200).difference(island)
+    lines, new = [river, trib, up], [centre, trib, up]
+    conns, _ = CL._connections(lines, new, np.zeros(3, bool), np.array([True, False, False]), plain,
+                               dict(CL.DEFAULTS))
+    assert len(conns) == 1
+    c = conns[0]["geometry"]
+    assert c.difference(plain).length <= CL.DEFAULTS["bc_outside_m"]
+    assert conns[0]["turn"] <= CL.DEFAULTS["bc_max_turn_deg"]

@@ -8,7 +8,7 @@ from terrain_s2 import braidplain as BP
 
 def _scene():
     """100 x 100 cells of 2 m: a bare gravel bed (columns 30-60) on low ground with the river along column 45, and a
-    bar of lupins in it (rows 20-40, columns 48-53: green, 1.5 m tall); low growth beside it (columns 61-66); pasture beyond (columns 67-99, green, short, but 1-2 m above
+    bar of lupins in it (rows 20-40, columns 48-53: grey-green, excess green 14, 1.5 m tall); low growth beside it (columns 61-66); pasture beyond (columns 67-99, green, short, but 1-2 m above
     the bed only from column 75); tall bush (columns 0-29, 15 m canopy); a bare paddock at rows 0-10, columns 85-95
     (bare and low, apart from the bed); a road crossing the bed at rows 50-51."""
     H = W = 100
@@ -24,7 +24,7 @@ def _scene():
     dsm = z.copy()
     dsm[:, :30] += 15.0
     dsm[:, 61:67] += 1.5
-    rgb[:, 20:41, 48:54] = green                                           # lupins on a bar between channels
+    rgb[:, 20:41, 48:54] = np.array([86, 102, 104], np.float32)[:, None, None]  # lupins on a bar: grey-green (Waitaha)
     dsm[20:41, 48:54] += 1.5
     hab = z - 10.0
     seeds = np.zeros((H, W), bool)
@@ -47,7 +47,7 @@ def test_bare_bed_lupins_in_and_pasture_bush_paddock_road_out():
 
 
 def test_bed_heights_follow_the_river_down():
-    """The bed along the centreline falls downstream; heights are measured from the nearest station's bed."""
+    """The bed along the centreline falls downstream; heights are measured from the bed of the nearby stations."""
     H = W = 200
     T = Affine(2.0, 0, 0, 0, -2.0, 400)
     X, Y = np.meshgrid(np.arange(W) * 2 + 1, 400 - np.arange(H) * 2 - 1)

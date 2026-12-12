@@ -8,15 +8,20 @@ patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` 
 
 1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
    the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
-   (``hab``) is its DEM height above the nearest station's bed.
+   (``hab``) is its DEM height above the bed of the ``bp_bed_k`` nearest stations, weighted by inverse distance squared
+   (the nearest station alone gave wedges of 1 m steps across the plain).
 2. **Bare ground and water**: imagery not green (excess green 2G - R - B below ``bp_bare_exg``; NDVI below ``bp_ndvi``
-   where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``), no higher than ``bp_hab_m`` above the
-   bed, off the roads (buffered ``bp_road_m``). Its pieces that touch a braided centreline or the LiDAR's braidplain
-   are the core (a gravel pit or a bare paddock away from the river is not).
+   where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
+   ``bp_local_m``: the gaps in a forest canopy are not gravel, and bluish forest in the Waitaha's imagery is no greener
+   than gravel), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Its pieces that touch
+   a braided centreline or the LiDAR's braidplain are the core (a gravel pit or a bare paddock away from the river is
+   not).
 3. **Low vegetation** (lupins, Matt): ground the core closes over within ``bp_grow_m`` (bars and gaps between its
-   channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) with canopy below
-   ``bp_veg_canopy_m`` and no higher than ``bp_veg_hab_m`` above the bed; holes in the plain up to ``bp_hole_m2`` filled
-   (an island of tall bush larger than that stays out, and so does forest and pasture on terraces).
+   channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) that is scrub, not
+   pasture or bush (over ``bp_local_m``: median canopy below ``bp_veg_canopy_m``, median excess green below
+   ``bp_veg_exg`` and NDVI below ``bp_veg_ndvi``; on the Waitaha lupin bars 11, pasture 23) and no higher than
+   ``bp_veg_hab_m`` above the bed; holes in the plain up to ``bp_hole_m2`` filled where at least ``bp_hole_veg_share``
+   of them is such scrub (an island of bush, and forest and pasture on terraces, stay out).
 4. Where a tile has no imagery, the LiDAR's braidplain stands.
 
 ``braidplain`` returns (polygon or None, record).
@@ -30,7 +35,8 @@ import numpy as np
 DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_m=10.0, bp_bed_radius_m=40.0,
                 bp_bed_pct=5.0, bp_bed_smooth_m=100.0, bp_hab_m=2.0, bp_veg_hab_m=2.5, bp_bare_exg=8.0, bp_ndvi=0.2,
                 bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
-                bp_min_area_m2=1000.0, bp_simplify_m=1.0)
+                bp_min_area_m2=1000.0, bp_simplify_m=1.0, bp_local_m=10.0, bp_veg_exg=17.0, bp_veg_ndvi=0.5,
+                bp_hole_veg_share=0.5, bp_bed_k=8)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -97,11 +103,16 @@ def bed_heights(z, T, centres, P):
     cx = T.c + (np.arange(W) + 0.5) * res
     cy = T.f - (np.arange(H) + 0.5) * res
     hab = np.full((H, W), np.nan, np.float32)
-    for r0 in range(0, H, 512):                          # in strips: the query is the memory
-        X, Y = np.meshgrid(cx, cy[r0:r0 + 512])
-        d, k = tr.query(np.c_[X.ravel(), Y.ravel()], distance_upper_bound=P["bp_max_dist_m"])
-        b = np.where(np.isfinite(d), bed[np.minimum(k, len(bed) - 1)], np.nan).reshape(X.shape)
-        hab[r0:r0 + 512] = z[r0:r0 + 512] - b
+    kk = int(min(P["bp_bed_k"], len(bed)))
+    bedp = np.append(bed, np.nan)
+    for r0 in range(0, H, 256):                          # in strips: the query is the memory
+        X, Y = np.meshgrid(cx, cy[r0:r0 + 256])
+        d, k = tr.query(np.c_[X.ravel(), Y.ravel()], k=kk, distance_upper_bound=P["bp_max_dist_m"])
+        d, k = d.reshape(len(d), -1), k.reshape(len(k), -1)
+        w = np.where(np.isfinite(d), 1.0 / np.maximum(d, res) ** 2, 0.0)   # inverse distance: no wedges
+        with np.errstate(invalid="ignore", divide="ignore"):
+            b = (w * np.nan_to_num(bedp[k])).sum(axis=1) / w.sum(axis=1)
+        hab[r0:r0 + 256] = z[r0:r0 + 256] - b.reshape(X.shape)
     return hab
 
 
@@ -111,15 +122,21 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
     roads. Returns (plain, core) boolean grids."""
     from scipy import ndimage as ndi
     res = P["res"]
+    nb = max(1, int(round(P["bp_local_m"] / res))) | 1                 # the neighbourhood (odd, cells)
     with np.errstate(invalid="ignore"):
-        exg = 2.0 * rgb[1] - rgb[0] - rgb[2]
+        exg = np.nan_to_num(2.0 * rgb[1] - rgb[0] - rgb[2], nan=255.0)
         canopy = np.nan_to_num(dsm - z, nan=0.0)
-        bare = (exg < P["bp_bare_exg"]) & (canopy < P["bp_bare_canopy_m"])
+        exg_l = ndi.median_filter(exg, size=nb)                       # gaps in a forest canopy are not gravel
+        can_l = ndi.median_filter(canopy, size=nb)
+        bare = (exg < P["bp_bare_exg"]) & (canopy < P["bp_bare_canopy_m"]) & (can_l < P["bp_bare_canopy_m"])
         if nir is not None:
             ndvi = (nir - rgb[0]) / (nir + rgb[0])
             bare &= ~(ndvi >= P["bp_ndvi"])
         low = hab <= P["bp_hab_m"]
-        veg = (canopy < P["bp_veg_canopy_m"]) & (hab <= P["bp_veg_hab_m"])
+        scrub = (can_l < P["bp_veg_canopy_m"]) & (exg_l < P["bp_veg_exg"])  # lupins, not pasture or bush
+        if nir is not None:
+            scrub &= ~(ndi.median_filter(np.nan_to_num(ndvi, nan=0.0), size=nb) >= P["bp_veg_ndvi"])
+        veg = scrub & (hab <= P["bp_veg_hab_m"])
     cand = bare & low & ~road
     lab, n = ndi.label(cand, structure=np.ones((3, 3), bool))
     if not n:
@@ -132,9 +149,12 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
     plain = core | (grown & veg & ~road)
     holes = ndi.binary_fill_holes(plain) & ~plain
     hl, hn = ndi.label(holes)
-    if hn:
-        sizes = ndi.sum(holes, hl, range(1, hn + 1)) * res * res
-        plain |= np.isin(hl, np.flatnonzero(sizes <= P["bp_hole_m2"]) + 1)
+    if hn:                                         # small holes of low scrub (not pasture, bush or a terrace)
+        idx = range(1, hn + 1)
+        sizes = ndi.sum(holes, hl, idx) * res * res
+        share = ndi.mean(veg, hl, idx)
+        ok = (sizes <= P["bp_hole_m2"]) & (share >= P["bp_hole_veg_share"])
+        plain |= np.isin(hl, np.flatnonzero(ok) + 1)
     return plain, core
 
 
