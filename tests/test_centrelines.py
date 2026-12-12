@@ -233,6 +233,21 @@ def test_a_line_leaving_the_braidplain_gets_a_braid_connection_from_upstream():
     assert conns[0]["turn"] < 60 and conns[0]["join"] < 75
 
 
+def test_no_long_jump_to_the_centreline_from_an_absorbed_braid():
+    """With the braidplain mapped, a line left on an absorbed braid far from the centreline (no braid connection could
+    be made) stays where it was rather than jumping there in a straight line (Matt, 13 Dec)."""
+    centre_old, centre = L([(0, 0), (1000, 0)]), L([(0, 10), (1000, 10)])
+    braid = L([(300, 300), (500, 250)])                                  # absorbed
+    trib = L([(300, 700), (300, 300)])                                   # ends on the braid, 290 m off the centre
+    lines, new = [centre_old, braid, trib], [centre, braid, trib]
+    moved, gone, braided = np.array([True, False, False]), np.array([False, True, False]), np.array([True, False, False])
+    rep = {}
+    out = CL._reconnect(lines, new, moved, 2.0, gone=gone, braided=braided, max_jump=100.0, rep=rep)
+    assert out[2].coords[-1] == (300, 300) and rep["unjoined"] == 1
+    out = CL._reconnect(lines, [centre, braid, trib], moved, 2.0, gone=gone, braided=braided)
+    assert abs(out[2].coords[-1][1] - 10) < 1e-6                         # without the limit: the old jump
+
+
 def test_a_braid_connection_goes_round_a_bush_island():
     """Waitaha (13 Dec): connections crossed a bush island in the plain; one must stay on the plain."""
     from shapely.geometry import box

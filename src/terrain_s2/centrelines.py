@@ -39,7 +39,11 @@ each section's extent found on the 1 m DEM:
   are made instead (Matt, 13 Dec; ``_connections``): a line whose end reaches the plain is cut where it enters it and
   joined straight across it to the braidplain centreline, at the point that costs least for the distance, the turn
   from the line's own heading (a channel bends, it does not corner: ``bc_turn_m``) and the angle at which it meets the
-  centreline (never upstream: ``bc_join_m``, ``bc_max_join_deg``); class ``braid connection``, a channel.
+  centreline (never upstream: ``bc_join_m``, ``bc_max_join_deg``); class ``braid connection``, a channel. It stays on
+  the plain and turns at most ``bc_max_turn_deg`` where any point allows. A line flowing out of the plain from an
+  absorbed braid keeps its course and is joined from upstream the same way. Only beside a braided centreline
+  (``braidplain.braided_reach``); a line left on an absorbed braid more than ``cl_max_jump_m`` from the centreline
+  stays there (``unjoined``) rather than jump.
 - **Open channel** (every other line): sections ``cl_half_m`` either side (or the width + 10 m, up to
   ``cl_half_max_m``, widened x 3 once where fewer than ``cl_min_valid`` of them hold the channel), the bed the lowest
   point within ``cl_bed_m`` of the line, a bank top either side as in ``channel_product`` (the profile, having risen
@@ -75,7 +79,7 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0, braid_min_slope=0.001,
                 braid_route_jump_x=3.0, bc_station_m=10.0, bc_heading_m=20.0, bc_free_deg=30.0,
                 bc_turn_m=200.0, bc_join_m=200.0, bc_max_join_deg=90.0, bc_max_m=1500.0, bc_near_m=30.0,
-                bc_max_turn_deg=90.0, bc_outside_m=10.0, bc_tries=400)
+                bc_max_turn_deg=90.0, bc_outside_m=10.0, bc_tries=400, cl_max_jump_m=100.0)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -516,7 +520,8 @@ def centrelines(geoms, cls, widths, upa, sample, P, plain_fn=None):
         rep["braid_routes"] = int(routed.sum())
         rep["braid_routes_km"] = round(float(sum(new[i].length for i in np.flatnonzero(routed))) / 1000, 3)
     att["braid_route"] = routed
-    new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"], routed=routed, skip=done)
+    new = _reconnect(raw, new, moved, P["cl_node_m"], gone=gone, braided=att["braided"], routed=routed, skip=done,
+                     max_jump=P["cl_max_jump_m"] if bp is not None else np.inf, rep=rep)
     rep["braid_joins"] = _join_braided(new, moved & att["braided"], gone, plain, P) if plain is not None else 0
     for i, (c, nrm, lo, hi, valid, kind) in span.items():
         if valid.sum() < 2:
@@ -619,8 +624,13 @@ def _connections(lines, new, gone, braided, plain, P):
             if len(etree.query(rend, predicate="dwithin", distance=tol)) or \
                     len(etree.query(pend, predicate="dwithin", distance=tol)):
                 continue                                  # the river itself, going on
-            if ktree is not None and any(kl[int(j)] != i for j in ktree.query(rend, predicate="dwithin", distance=tol)):
-                continue                                  # meets a kept line there: connected through it
+            def carries_on(j):                            # a kept line taking the flow on (in) / feeding it (out)
+                q = lines[j]
+                a, b = Point(q.coords[0]).distance(rend) <= tol, Point(q.coords[-1]).distance(rend) <= tol
+                return (a if e == 1 else b) or not (a or b)          # or met part-way
+            if ktree is not None and any(kl[int(j)] != i and carries_on(kl[int(j)])
+                                         for j in ktree.query(rend, predicate="dwithin", distance=tol)):
+                continue                                  # connected through that line
             inside = plain.contains(pend)
             on_old = gtree is not None and len(gtree.query(rend, predicate="dwithin", distance=tol)) > 0
             if not ((inside and (e == 1 or on_old)) or (on_old and plain.distance(pend) <= P["bc_near_m"])):
@@ -797,7 +807,7 @@ def _braid_routes(lines, new, gone, braided, P):
     return routed
 
 
-def _reconnect(lines, new, moved, tol, gone=None, braided=None, routed=None, skip=()):
+def _reconnect(lines, new, moved, tol, gone=None, braided=None, routed=None, skip=(), max_jump=np.inf, rep=None):
     """Keep the connections after some lines moved and braids were absorbed (``gone``; see the module docstring).
     ``lines`` are the lines as they were (any LineString, zero length included). At each node (ends within ``tol``)
     the lines kept go to: the nearest point of a kept line they meet part-way; else the braided lines' moved ends
@@ -853,7 +863,10 @@ def _reconnect(lines, new, moved, tol, gone=None, braided=None, routed=None, ski
         if target is None and to_gone and btree is not None:
             j = bl[int(btree.nearest(Point(pos)))]
             q = new[j].interpolate(new[j].project(Point(pos)))
-            target = (q.x, q.y)
+            if q.distance(Point(pos)) <= max_jump:        # no long straight jump: left on its braid
+                target = (q.x, q.y)
+            elif rep is not None:
+                rep["unjoined"] = rep.get("unjoined", 0) + 1
         if target is None and mvd:
             target = tuple(np.mean([coords[i][0 if e == 0 else -1] for i, e in mvd], axis=0))
         if target is None:
