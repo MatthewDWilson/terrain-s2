@@ -1644,12 +1644,19 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     # 10. centrelines (step 5 from the LiDAR, 10 Dec): open channels to the middle between their banks, braided rivers
     # to the centre of the braidplain, connections kept; the bed attributes above stay the thalweg's; the lines before
     # (``channels_thalweg``) and the extents (``centreline_extent``) kept for review
-    cl_rep, N_thal, EXT, BR = {}, None, None, None
+    cl_rep, N_thal, EXT, BR, BPL = {}, None, None, None, None
     xs_reach = N.reach_id.to_numpy().copy()             # the cross-sections' lines, by position, before braids go
     if P["centreline"] and len(N):
         N_thal = N[["reach_id", "class_v2", "geometry"]].copy()
+        from .braidplain import braidplain as _bp
+        rd_ = roads if hasattr(roads, "geometry") else None
+        plain_fn = (lambda cs, lp: _bp(cs, lp, tiles, bundles, P, roads=rd_, log=log)) if P.get("braidplain", True) \
+            else None
         geoms, cl_att, cl_ext, cl_rep = CLN.centrelines(list(N.geometry), N.class_v2.to_numpy(),
-                                                       N.width_m.to_numpy(float), N.upa_m2.to_numpy(float), sampler, P)
+                                                       N.width_m.to_numpy(float), N.upa_m2.to_numpy(float), sampler, P,
+                                                       plain_fn=plain_fn)
+        BPL = cl_rep.pop("_braidplain", None)
+        conns = cl_rep.pop("_connections", [])
         N = N.set_geometry(gpd.GeoSeries(geoms, index=N.index, crs=2193))
         for k_, v_ in cl_att.items():
             N[k_] = v_
@@ -1662,6 +1669,16 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             BR = N[N.absorbed][["reach_id", "class_v2", "channel_source", "geometry"]].copy()
             N = N[~N.absorbed].reset_index(drop=True)
         N = N.drop(columns="absorbed")
+        if conns:                                  # braid connections: from where a line enters the plain, across it
+            C_ = gpd.GeoDataFrame(dict(class_v2="braid connection", class_source="braid connection",
+                                       channel_source="braid connection", centreline="braid connection",
+                                       braided=False, braid_route=False,
+                                       reach_id=np.arange(len(conns)) + int(N.reach_id.max()) + 1,
+                                       connection_turn_deg=[c["turn"] for c in conns],
+                                       connection_join_deg=[c["join"] for c in conns]),
+                                  geometry=[c["geometry"] for c in conns], crs=2193)
+            C_["channel"] = True if N.channel.dtype == bool else "True"
+            N = gpd.GeoDataFrame(pd.concat([N, C_], ignore_index=True), geometry="geometry", crs=2193)
         log(f"centrelines: {cl_rep}")
     X = network_crossings(N, roads, cross, P)
     from .structures_layer import structures
@@ -1738,6 +1755,9 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             EXT.to_file(f, layer="centreline_extent", driver="GPKG")
         if BR is not None and len(BR):
             BR.to_file(f, layer="braids", driver="GPKG")
+        if BPL is not None and not BPL.is_empty:  # the braidplain (product layer; Matt, 13 Dec)
+            gpd.GeoDataFrame(dict(source=["imagery and LiDAR"], area_ha=[round(BPL.area / 1e4, 1)]), geometry=[BPL],
+                             crs=2193).to_file(f, layer="braidplain", driver="GPKG")
         if xs_rows:
             from shapely.geometry import LineString as _LS
             XS = pd.DataFrame(xs_rows)

@@ -1,0 +1,203 @@
+"""The braidplain of braided rivers, from aerial imagery and the LiDAR (stage A; Matt, 13 Dec 2026).
+
+The LiDAR's braidplain (``centrelines``: the active bed between barriers on cross-sections of the braided chains) is
+too narrow in places (the Waitaha's east bank: bare gravel 130 m beyond its edge, and tributaries that reached the
+plain there jumped up to 500 m to the centreline). The plain is clear in the imagery: bare gravel and water, with
+patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` over the braided centrelines (within
+``bp_max_dist_m``):
+
+1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
+   the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
+   (``hab``) is its DEM height above the nearest station's bed.
+2. **Bare ground and water**: imagery not green (excess green 2G - R - B below ``bp_bare_exg``; NDVI below ``bp_ndvi``
+   where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``), no higher than ``bp_hab_m`` above the
+   bed, off the roads (buffered ``bp_road_m``). Its pieces that touch a braided centreline or the LiDAR's braidplain
+   are the core (a gravel pit or a bare paddock away from the river is not).
+3. **Low vegetation** (lupins, Matt): ground the core closes over within ``bp_grow_m`` (bars and gaps between its
+   channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) with canopy below
+   ``bp_veg_canopy_m`` and no higher than ``bp_veg_hab_m`` above the bed; holes in the plain up to ``bp_hole_m2`` filled
+   (an island of tall bush larger than that stays out, and so does forest and pasture on terraces).
+4. Where a tile has no imagery, the LiDAR's braidplain stands.
+
+``braidplain`` returns (polygon or None, record).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_m=10.0, bp_bed_radius_m=40.0,
+                bp_bed_pct=5.0, bp_bed_smooth_m=100.0, bp_hab_m=2.0, bp_veg_hab_m=2.5, bp_bare_exg=8.0, bp_ndvi=0.2,
+                bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
+                bp_min_area_m2=1000.0, bp_simplify_m=1.0)
+
+
+def read_onto(files, T, shape, bands=1):
+    """The rasters ``files`` (first wins) read onto the grid (``T``, ``shape``), averaged; NaN where none covers a cell
+    or at their nodata (0 for imagery). Returns (bands, H, W) float32."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.windows import from_bounds
+    H, W = shape
+    res = T.a
+    x0, y1 = T.c, T.f
+    out = np.full((bands, H, W), np.nan, np.float32)
+    for f in files:
+        if not Path(f).exists():
+            continue
+        with rasterio.open(f) as s:
+            b = s.bounds
+            c0 = max(0, int(np.ceil((b.left - x0) / res - 1e-6)))
+            c1 = min(W, int(np.floor((b.right - x0) / res + 1e-6)))
+            r0 = max(0, int(np.ceil((y1 - b.top) / res - 1e-6)))
+            r1 = min(H, int(np.floor((y1 - b.bottom) / res + 1e-6)))
+            if c1 <= c0 or r1 <= r0:
+                continue
+            win = from_bounds(x0 + c0 * res, y1 - r1 * res, x0 + c1 * res, y1 - r0 * res, s.transform)
+            nb = min(bands, s.count)
+            v = s.read(list(range(1, nb + 1)), window=win, out_shape=(nb, r1 - r0, c1 - c0),
+                       resampling=Resampling.average).astype(np.float32)
+            nd = s.nodata
+            if nd is not None:
+                v[v == nd] = np.nan
+            v[v < -1000] = np.nan
+            sub = out[:nb, r0:r1, c0:c1]
+            free = np.isnan(sub[0]) & np.isfinite(v[0])
+            for k in range(nb):
+                sub[k][free] = v[k][free]
+    return out
+
+
+def bed_heights(z, T, centres, P):
+    """The height of each cell above the bed of the braided centrelines (step 1 of the module docstring), NaN where
+    no station is near enough (more than ``bp_max_dist_m``)."""
+    from scipy.spatial import cKDTree
+    H, W = z.shape
+    res = T.a
+    rr = max(1, int(round(P["bp_bed_radius_m"] / res)))
+    sx, sy, sb = [], [], []
+    for g in centres:
+        for d in np.arange(0.0, g.length + 1e-9, P["bp_station_m"]):
+            q = g.interpolate(d)
+            c, r = int((q.x - T.c) / res), int((T.f - q.y) / res)
+            if 0 <= r < H and 0 <= c < W:
+                w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
+                v = w[np.isfinite(w)]
+                if v.size:
+                    sx.append(q.x)
+                    sy.append(q.y)
+                    sb.append(float(np.percentile(v, P["bp_bed_pct"])))
+    if not sx:
+        return np.full((H, W), np.nan, np.float32)
+    xy = np.c_[sx, sy]
+    sb = np.asarray(sb)
+    tr = cKDTree(xy)
+    bed = np.array([np.median(sb[tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy])
+    cx = T.c + (np.arange(W) + 0.5) * res
+    cy = T.f - (np.arange(H) + 0.5) * res
+    hab = np.full((H, W), np.nan, np.float32)
+    for r0 in range(0, H, 512):                          # in strips: the query is the memory
+        X, Y = np.meshgrid(cx, cy[r0:r0 + 512])
+        d, k = tr.query(np.c_[X.ravel(), Y.ravel()], distance_upper_bound=P["bp_max_dist_m"])
+        b = np.where(np.isfinite(d), bed[np.minimum(k, len(bed) - 1)], np.nan).reshape(X.shape)
+        hab[r0:r0 + 512] = z[r0:r0 + 512] - b
+    return hab
+
+
+def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
+    """The braidplain on the grid (steps 2-3 of the module docstring): ``rgb`` (3, H, W) 0-255 (NaN no imagery),
+    ``nir`` (H, W) or None, ``seeds`` the cells of the braided centrelines and the LiDAR's braidplain, ``road`` the
+    roads. Returns (plain, core) boolean grids."""
+    from scipy import ndimage as ndi
+    res = P["res"]
+    with np.errstate(invalid="ignore"):
+        exg = 2.0 * rgb[1] - rgb[0] - rgb[2]
+        canopy = np.nan_to_num(dsm - z, nan=0.0)
+        bare = (exg < P["bp_bare_exg"]) & (canopy < P["bp_bare_canopy_m"])
+        if nir is not None:
+            ndvi = (nir - rgb[0]) / (nir + rgb[0])
+            bare &= ~(ndvi >= P["bp_ndvi"])
+        low = hab <= P["bp_hab_m"]
+        veg = (canopy < P["bp_veg_canopy_m"]) & (hab <= P["bp_veg_hab_m"])
+    cand = bare & low & ~road
+    lab, n = ndi.label(cand, structure=np.ones((3, 3), bool))
+    if not n:
+        return np.zeros_like(cand), cand
+    keep = np.unique(lab[seeds & (lab > 0)])
+    core = np.isin(lab, keep[keep > 0])
+    r = max(1, int(round(P["bp_grow_m"] / res)))
+    disk = np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r
+    grown = ndi.binary_closing(np.pad(core, r), structure=disk)[r:-r, r:-r]
+    plain = core | (grown & veg & ~road)
+    holes = ndi.binary_fill_holes(plain) & ~plain
+    hl, hn = ndi.label(holes)
+    if hn:
+        sizes = ndi.sum(holes, hl, range(1, hn + 1)) * res * res
+        plain |= np.isin(hl, np.flatnonzero(sizes <= P["bp_hole_m2"]) + 1)
+    return plain, core
+
+
+def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
+    """(polygon or None, record): the braidplain around the braided centrelines ``centres`` (see the module
+    docstring); ``lidar_plain`` the LiDAR's (a polygon or None); the tiles' ``imagery.tif``, ``dem.tif`` and
+    ``dsm.tif`` in ``bundles``; ``roads`` a GeoDataFrame (or None)."""
+    from affine import Affine
+    from rasterio.features import rasterize, shapes
+    from shapely.geometry import shape as to_shape
+    from shapely.ops import unary_union
+    P = dict(DEFAULTS, **P)
+    rec = dict()
+    centres = [g for g in centres if g is not None and not g.is_empty]
+    if not P["braidplain"] or not centres:
+        return lidar_plain, dict(rec, source="lidar" if lidar_plain is not None else "none")
+    res = P["bp_res_m"]
+    whole = unary_union(centres).buffer(P["bp_max_dist_m"])
+    B = [Path(bundles) / t for t in tiles]
+    polys, cell = [], res * res / 1e4
+    tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0)
+    for area in getattr(whole, "geoms", [whole]):                 # each braided reach on its own grid
+        cs = [g for g in centres if g.intersects(area)]
+        x0, y0, x1, y1 = area.bounds
+        x0, y0 = np.floor(x0 / res) * res, np.floor(y0 / res) * res
+        x1, y1 = np.ceil(x1 / res) * res, np.ceil(y1 / res) * res
+        W, H = int(round((x1 - x0) / res)), int(round((y1 - y0) / res))
+        T = Affine(res, 0.0, x0, 0.0, -res, y1)
+        img = read_onto([b / "imagery.tif" for b in B], T, (H, W), bands=4)
+        lp = rasterize([(lidar_plain, 1)], out_shape=(H, W), transform=T) > 0 \
+            if lidar_plain is not None and not lidar_plain.is_empty else np.zeros((H, W), bool)
+        win = rasterize([(area, 1)], out_shape=(H, W), transform=T) > 0
+        noimg = ~np.isfinite(img[0]) & win
+        tot["cells"] += int(win.sum())
+        tot["no_imagery"] += int(noimg.sum())
+        if not np.isfinite(img[0]).any():
+            plain = lp
+        else:
+            z = read_onto([b / "dem.tif" for b in B], T, (H, W))[0]
+            dsm = read_onto([b / "dsm.tif" for b in B], T, (H, W))[0]
+            nir = img[3] if np.isfinite(img[3]).any() else None
+            hab = bed_heights(z, T, cs, P)
+            hab[~win] = np.nan
+            seeds = lp | (rasterize([(g, 1) for g in cs], out_shape=(H, W), transform=T, all_touched=True) > 0)
+            road = np.zeros((H, W), bool)
+            if roads is not None and len(roads):
+                rr = roads[roads.intersects(area)]
+                if len(rr):
+                    road = rasterize([(g.buffer(P["bp_road_m"]), 1) for g in rr.geometry], out_shape=(H, W),
+                                     transform=T) > 0
+            plain, core = plain_mask(img[:3], nir, z, dsm, hab, seeds, road, dict(P, res=res))
+            tot["core_ha"] += float(core.sum()) * cell
+            tot["low_vegetation_ha"] += float((plain & ~core).sum()) * cell
+            plain |= noimg & lp                                     # no imagery: the LiDAR's braidplain stands
+        polys += [to_shape(g) for g, v in shapes(plain.astype(np.uint8), mask=plain, transform=T) if v == 1]
+    if not polys:
+        return lidar_plain, dict(rec, source="lidar", reason="no braidplain in the imagery")
+    poly = unary_union(polys).buffer(0).simplify(P["bp_simplify_m"])
+    parts = [p for p in getattr(poly, "geoms", [poly]) if p.area >= P["bp_min_area_m2"]]
+    poly = unary_union(parts) if parts else None
+    rec.update(source="imagery", area_ha=round(poly.area / 1e4, 1) if poly is not None else 0.0,
+               core_ha=round(tot["core_ha"], 1), low_vegetation_ha=round(tot["low_vegetation_ha"], 1),
+               lidar_ha=round(lidar_plain.area / 1e4, 1) if lidar_plain is not None else 0.0,
+               no_imagery_share=round(tot["no_imagery"] / max(tot["cells"], 1), 3))
+    log(f"braidplain: {rec}")
+    return poly, rec

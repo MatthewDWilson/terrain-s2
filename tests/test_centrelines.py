@@ -190,3 +190,22 @@ def test_a_tributary_reaches_the_river_through_the_braids():
     gone2 = np.array([False, True, False])
     r2 = CL._braid_routes(far, [centre, far[1], trib], gone2, np.array([True, False, False]), dict(CL.DEFAULTS))
     assert not r2.any() and gone2[1]
+
+
+def test_a_line_entering_the_braidplain_gets_a_braid_connection():
+    """Matt (13 Dec): a tributary reaching the braidplain is cut where it enters it and joined across the plain to the
+    centreline by a straight braid connection, downstream at a moderate angle (no sharp turn, never upstream); the
+    river going on is left to the reconnection."""
+    from shapely.geometry import box
+    river, centre = L([(0, 0), (1000, 0)]), L([(0, 0), (1000, 0)])     # flowing east
+    trib = L([(300, 600), (300, 150)])                                   # from the north, into the plain
+    up = L([(-300, 0), (0, 0)])                                          # the river above the braided reach
+    plain = box(0, -200, 1000, 200)
+    lines, new = [river, trib, up], [centre, trib, up]
+    conns, done = CL._connections(lines, new, np.zeros(3, bool), np.array([True, False, False]), plain,
+                                  dict(CL.DEFAULTS))
+    assert len(conns) == 1 and done == {(1, 1)}
+    assert Point(new[1].coords[-1]).distance(Point(300, 200)) < 1e-6          # cut at the plain's edge
+    c = conns[0]["geometry"]
+    assert c.coords[0] == (300, 200) and abs(c.coords[-1][1]) < 1e-6 and 350 <= c.coords[-1][0] <= 500
+    assert conns[0]["turn"] < 45 and conns[0]["join"] < 75
