@@ -123,106 +123,109 @@ def snap_exit(xy, T, valid, upa, inside, P):
 
 
 def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None, zpit=None, z_ref=None):
-    """The other mouths of the catchment whose outlet is cell ``o`` (see the module docstring, step 3b): the pits of the
-    window's routing (``flw``, every edge an outlet) other than ``o``'s, draining at least ``mouth_min_km2`` and
-    ``mouth_min_share`` of MfE's polygon (``cm``), and that mostly (``mouth_inside_share`` of their basin), at the sea
-    (the pit no more than ``mouth_max_rise_m`` above the main exit's reference level ``z_ref``), joined to the
-    main mouth by a channel: one connected system of ``links`` (the mapped lines and the detected reaches at the
-    evidence threshold, ends within ``link_tol_m``) running at least ``link_min_m`` in both basins (or through others
-    so joined). Kaikokopu (12 Dec): 117 and 49 km2 mouths 2.3 km apart, no OSM line between them, 29 detected reaches
-    (5.5 km) across the divide. Returns [dict(exit=cell index where its flow leaves the polygon, inside_km2, link_m)],
-    largest first; ``rec["mouths"]``: the largest other pits by area from the polygon, each with why it was or was not
-    taken."""
+    """The other exits of the catchment whose outlet is cell ``o`` (see the module docstring, step 3b), on the window's
+    routing (``flw``, every edge an outlet): the cells of MfE's polygon (``cm``) whose flow leaves it not through
+    ``o``'s basin, grouped by the polygon cell where it leaves; an exit draining at least ``mouth_min_km2`` and
+    ``mouth_min_share`` of the polygon is taken when it reaches the sea (it ends at ``o``'s pit, beyond ``o``: Kaikokopu's
+    two systems meet past the end of the main path, 12 Dec; or its own pit is no more than ``mouth_max_rise_m`` above
+    the main exit's reference level ``z_ref``: ground draining inland off the window, 40 m up at the Avon, is not a
+    mouth) and is joined to the main system: at the same pit, or by a channel (one connected system of ``links``, the
+    mapped lines and the detected reaches at the evidence threshold, ends within ``link_tol_m``, running at least
+    ``link_min_m`` in both basins, or through others so joined). Kaikokopu: 117 and 49 km2 systems, no OSM line between
+    them, 29 detected reaches (5.5 km) across the divide. Returns [dict(exit=cell index, inside_km2, link_m, how)],
+    largest first; ``rec["mouths"]``: the largest other exits, each with why it was or was not taken."""
     import pandas as pd
     import shapely
     from shapely import STRtree
 
     from .connectivity import _UF
-    lab = np.asarray(flw.basins()).reshape(shape)
-    main = int(lab.ravel()[o])
-    if main <= 0:
+    ds = np.asarray(flw.idxs_ds, np.int64)
+    inpoly = (cm & valid).ravel()
+    idx = np.flatnonzero(inpoly)
+    down = ds[idx]
+    exits = idx[(~inpoly[down]) | (down == idx)]
+    main_b = np.asarray(flw.basins(idxs=np.array([o]))).ravel() > 0
+    exits = exits[~main_b[exits]]
+    if not len(exits):
+        if rec is not None:
+            rec["mouths_considered"] = 0
         return []
-    n = int(lab.max()) + 1
+    lab = np.asarray(flw.basins(idxs=np.r_[o, exits].astype(np.int64))).ravel()      # 1: the main outlet's
+    n = len(exits) + 2
     cell = res * res
-    inside = np.bincount(lab[cm & valid].ravel(), minlength=n) * cell
-    total = np.bincount(lab[valid].ravel(), minlength=n) * cell
-    amin = max(P["mouth_min_km2"] * 1e6, P["mouth_min_share"] * float(cm.sum()) * cell)
-    pits = np.asarray(flw.idxs_pit, int)
-    pit_of = {int(lab.ravel()[p]): int(p) for p in pits}
-    # a mouth is at the sea: its pit no higher than ``mouth_max_rise_m`` above the main exit's reference level (ground
-    # of the polygon draining inland off the window, 53 m up at the Avon, is not a mouth, 12 Dec)
+    inside = np.bincount(lab[inpoly], minlength=n) * cell
+    amin = max(P["mouth_min_km2"] * 1e6, P["mouth_min_share"] * float(inpoly.sum()) * cell)
+    pitlab = np.asarray(flw.basins()).ravel()
+    pits = np.asarray(flw.idxs_pit, np.int64)
+    pit_cell = {int(pitlab[p]): int(p) for p in pits}
+    main_pit = int(pitlab[o])
     zmax = (z_ref + P["mouth_max_rise_m"]) if z_ref is not None else np.inf
-    big = [k for k in np.argsort(-inside)[:6] if k > 0 and k != main and inside[k] > 0]
-    seen = []
-    cand = []
-    for k in big:
-        zp = float(zpit.ravel()[pit_of[k]]) if (zpit is not None and k in pit_of) else np.nan
-        why = ("small" if inside[k] < amin else "mostly outside the polygon"
-               if inside[k] < P["mouth_inside_share"] * total[k] else "not at the sea" if zp > zmax else "")
-        x_, y_ = _xy(T, *divmod(pit_of.get(k, 0), shape[1]))
-        seen.append(dict(x=x_, y=y_, inside_km2=round(float(inside[k]) / 1e6, 3),
-                         total_km2=round(float(total[k]) / 1e6, 3), z=round(zp, 2), reason=why or "candidate"))
+    order = [k for k in np.argsort(-inside) if k >= 2 and inside[k] >= amin]
+    seen, cand, how = [], [], {}
+    for k in order:
+        e = int(exits[k - 2])
+        pl = int(pitlab[e])
+        zp = float(zpit.ravel()[pit_cell[pl]]) if (zpit is not None and pl in pit_cell) else np.nan
+        same = pl == main_pit
+        why = "" if same or not (zp > zmax) else "not at the sea"
+        x_, y_ = _xy(T, *divmod(e, shape[1]))
+        seen.append(dict(x=x_, y=y_, inside_km2=round(float(inside[k]) / 1e6, 3), pit_z=round(zp, 2),
+                         same_mouth=bool(same), reason=why or "candidate"))
         if not why:
             cand.append(k)
-    cand += [k for k in range(1, n) if k not in big and k != main and inside[k] >= amin
-             and inside[k] >= P["mouth_inside_share"] * total[k]
-             and not (zpit is not None and k in pit_of and float(zpit.ravel()[pit_of[k]]) > zmax)]
+            if same:
+                how[k] = "the same mouth"
+    seen = seen[:8]
     if rec is not None:
         rec["mouths_considered"] = len(cand)
         rec["mouths"] = seen
     if not cand:
         return []
-    geoms = np.asarray([g for g in links if g is not None and not g.is_empty], object)
-    if not len(geoms):
-        return []
-    a, b = STRtree(geoms).query(geoms, predicate="dwithin", distance=P["link_tol_m"])
-    uf = _UF(len(geoms))
-    for i, j in zip(a, b):
-        if i != j:
-            uf.union(int(i), int(j))
-    comp = np.array([uf.find(k) for k in range(len(geoms))])
-    step = P["link_step_m"]
-    pts, owner = [], []
-    for k, g in enumerate(geoms):
-        d = np.arange(step / 2, g.length, step)
-        if len(d):
-            pts.append(shapely.get_coordinates(shapely.line_interpolate_point(g, d)))
-            owner.append(np.full(len(d), k))
-    if not pts:
-        return []
-    xy, owner = np.vstack(pts), np.concatenate(owner)
-    r = ((T.f - xy[:, 1]) // abs(T.e)).astype(int)
-    c = ((xy[:, 0] - T.c) // T.a).astype(int)
-    ok = (r >= 0) & (r < shape[0]) & (c >= 0) & (c < shape[1])
-    lb = np.zeros(len(xy), int)
-    lb[ok] = lab[r[ok], c[ok]]
-    t = pd.DataFrame(dict(comp=comp[owner], lab=lb))
-    t = t[t.lab > 0].groupby(["comp", "lab"]).size().mul(step).rename("m").reset_index()
-    t = t[t.m >= P["link_min_m"]]
     ub = _UF(n)
-    for _, g in t.groupby("comp"):
-        ls = g.lab.to_numpy()
-        for k in ls[1:]:
-            ub.union(int(ls[0]), int(k))
     link = {}
-    for _, g in t.groupby("comp"):
-        if len(g) > 1:
-            for k, m in zip(g.lab, g.m):
-                link[int(k)] = max(link.get(int(k), 0.0), float(m))
+    geoms = np.asarray([g for g in (links if links is not None else []) if g is not None and not g.is_empty], object)
+    if len(geoms):
+        a, b = STRtree(geoms).query(geoms, predicate="dwithin", distance=P["link_tol_m"])
+        uf = _UF(len(geoms))
+        for i, j in zip(a, b):
+            if i != j:
+                uf.union(int(i), int(j))
+        comp = np.array([uf.find(k) for k in range(len(geoms))])
+        step = P["link_step_m"]
+        pts, owner = [], []
+        for k, g in enumerate(geoms):
+            d = np.arange(step / 2, g.length, step)
+            if len(d):
+                pts.append(shapely.get_coordinates(shapely.line_interpolate_point(g, d)))
+                owner.append(np.full(len(d), k))
+        if pts:
+            xy, owner = np.vstack(pts), np.concatenate(owner)
+            r = ((T.f - xy[:, 1]) // abs(T.e)).astype(int)
+            c = ((xy[:, 0] - T.c) // T.a).astype(int)
+            ok = (r >= 0) & (r < shape[0]) & (c >= 0) & (c < shape[1])
+            lb = np.zeros(len(xy), int)
+            lb[ok] = lab[r[ok] * shape[1] + c[ok]]
+            t = pd.DataFrame(dict(comp=comp[owner], lab=lb))
+            t = t[t.lab > 0].groupby(["comp", "lab"]).size().mul(step).rename("m").reset_index()
+            t = t[t.m >= P["link_min_m"]]
+            for _, g in t.groupby("comp"):
+                ls = g.lab.to_numpy()
+                for k in ls[1:]:
+                    ub.union(int(ls[0]), int(k))
+                if len(g) > 1:
+                    for k, m in zip(g.lab, g.m):
+                        link[int(k)] = max(link.get(int(k), 0.0), float(m))
     out = []
-    up = upa.reshape(shape)
-    for k in cand:
-        if ub.find(k) != ub.find(main):
-            for m in (rec or {}).get("mouths", []):
-                if m["reason"] == "candidate" and k in pit_of and _xy(T, *divmod(pit_of[k], shape[1])) == (m["x"], m["y"]):
-                    m["reason"] = "not joined by a channel"
-            continue
-        for m in (rec or {}).get("mouths", []):
-            if k in pit_of and _xy(T, *divmod(pit_of[k], shape[1])) == (m["x"], m["y"]):
-                m["reason"] = "joined"
-        sel = (lab == k) & cm & valid
-        e = int(np.argmax(np.where(sel, up, -np.inf)))
-        out.append(dict(exit=e, inside_km2=round(float(inside[k]) / 1e6, 3), link_m=link.get(k, 0.0)))
+    for j, k in enumerate(cand):
+        joined = k in how or ub.find(k) == ub.find(1)
+        if joined and k not in how:
+            how[k] = "a channel"
+        for s in seen:
+            if (s["x"], s["y"]) == _xy(T, *divmod(int(exits[k - 2]), shape[1])):
+                s["reason"] = f"joined ({how[k]})" if joined else "not joined by a channel"
+        if joined:
+            out.append(dict(exit=int(exits[k - 2]), inside_km2=round(float(inside[k]) / 1e6, 3),
+                            link_m=link.get(int(k), 0.0), how=how[k]))
     return sorted(out, key=lambda m: -m["inside_km2"])
 
 

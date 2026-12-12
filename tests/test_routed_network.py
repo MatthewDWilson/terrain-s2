@@ -573,6 +573,32 @@ def test_stage_a_v4_two_mouths(tmp_path, linked):
         assert [m["reason"] for m in c["mouths"] if m["inside_km2"] > 0.5] == ["not joined by a channel"], c["mouths"]
 
 
+def test_stage_a_v4_a_side_channel_meeting_the_river_past_the_path(tmp_path):
+    """Kaikokopu (12 Dec): the two systems meet beyond MfE's boundary, past where the main path stops. The side channel's
+    exit reaches the sea at the main mouth: it is an outlet of the same catchment (joined by the same mouth), not lost."""
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["Test River"]), geometry=[L([(50, 500), (2150, 500)])],
+                            crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)])), _reach(L([(300, 850), (1000, 850)]))]
+    t2 = [_reach(L([(1000, 500), (1950, 500)])), _reach(L([(1000, 850), (1800, 850), (1900, 520)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, [])):
+        _tile_z(tmp_path, name, x0, _estuary_z, r, waterways=main,
+                coast=L([(2190, 0), (2190, 1000)]) if name == "T3" else None)
+    cd = tmp_path / "catchments" / "est"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0, extend_max_m=40.0),
+                         log=lambda m: None)
+    c = s["catchment_area"]
+    assert c["source"] == "lidar" and c["iou"] > 0.8, c
+    oo = c.get("other_outlets") or []
+    assert any(m["reason"] == "joined (the same mouth)" for m in c["mouths"]), c["mouths"]
+    assert len(oo) >= 1 and len(gpd.read_file(cd / "network_a.gpkg", layer="outlet")) == 1 + len(s["outlet"].get("others", []))
+
+
 def test_stage_a_v4_onto_flat_water(tmp_path):
     """Like 4383 (3 Dec): the estuary is a flat water surface above the target level, so the path never gets 2 m below
     MHWS. It must stop at the water's edge (not wander 1 km across the water or along its shore), and the catchment
