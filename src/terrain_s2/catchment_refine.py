@@ -27,6 +27,14 @@ channels below MHWS. Here:
    systems meet beyond the polygon, past the end of the main path: Kaikokopu) has no outlet of its own: the main
    outlet moves down to where it joins (``same_mouth_km2``). Mouths no channel joins are left out (other catchments).
    ``other_outlets`` in the record; stage A routes to every outlet.
+3c. **On to the sea along the mapped waterways** (``sea_route``; Kaikokopu, 12 Dec): a path that runs its whole
+   ``extend_max_m`` without meeting a stop and never comes within ``sea_route_min_m`` of the sea (OSM coastline and
+   tidal areas; drains burned below sea level in a drained lowland: the window's routing takes whichever trench
+   reaches an edge, here inland, away from the canal's mouth; a path that comes nearer is left as it is: Waipu's
+   ended 56 m from the coastline, in its estuary) goes on by least cost along the OSM rivers, canals and streams
+   (within ``sea_route_corridor_m``) to the nearest cell within ``coast_m`` of the sea, up to ``sea_route_max_m``;
+   the window is routed again with that end as an outlet (``reroute``), and the steps after use that routing.
+   ``sea_route_m`` (or ``sea_route``, why not) in the record.
 4. **The catchment from the LiDAR**: every cell of the window whose flow, on the same routing, reaches the new outlet(s),
    with nothing excluded away from the river (Matt, 3 Dec: a corridor of 100 m around the path left a 200 m strip down
    the channel and cut out ground to the north and south that drains through the outlet). ``window_edge_km``: how much
@@ -47,7 +55,7 @@ DEFAULTS = dict(refine_catchment=True, window_m=1500.0, extend_max_m=1000.0, ext
                 flank_m=25.0, flat_m=0.02, join_jump=0.2, join_min_km2=0.5, refine_min_km2=0.5, refine_max_change=0.3,
                 refine_min_iou=0.7, exit_snap_m=50.0, multi_outlet=True, mouth_min_km2=0.5, mouth_min_share=0.05,
                 mouth_inside_share=0.5, link_min_m=200.0, link_tol_m=2.0, link_step_m=5.0, mouth_max_rise_m=2.0,
-                sea_route=True, sea_route_corridor_m=10.0, sea_route_max_m=5000.0)
+                sea_route=True, sea_route_min_m=250.0, sea_route_corridor_m=10.0, sea_route_max_m=5000.0)
 
 
 def _cell(T, shape, x, y):
@@ -397,29 +405,33 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     # 3c. a path the routing left short of the sea (it ran its whole distance: drains burned below sea level in a
     # drained lowland, where the window's routing goes any way: Kaikokopu, 12 Dec, 1.3 km inland) goes on along the
     # mapped waterways to the sea, and the window is routed again with its end as an outlet
-    if P["sea_route"] and why == "distance" and sea and W is not None and len(W) and "waterway" in W:
+    if P["sea_route"] and why == "distance" and sea:
         sea_m = rasterize([(g, 1) for g in sea], out_shape=shape, transform=T, fill=0, all_touched=True) > 0
         coast_m = P.get("coast_m", RN.DEFAULTS["coast_m"])
         near_sea = ndi.binary_dilation(sea_m, iterations=max(1, int(np.ceil(coast_m / res)))) & valid
-        ww = [g.buffer(P["sea_route_corridor_m"]) for g in W[W.waterway.isin(list(P.get("waterway_rank", RN.DEFAULTS["waterway_rank"])))].geometry
-              if g is not None and not g.is_empty]
+        dsea = ndi.distance_transform_edt(~sea_m) * res          # how near the path comes to the sea
+        hit = np.flatnonzero(dsea.ravel()[np.asarray(path, int)] <= P["sea_route_min_m"])
+        ranks = list(P.get("waterway_rank", RN.DEFAULTS["waterway_rank"]))
+        ww = [g.buffer(P["sea_route_corridor_m"]) for g in W[W.waterway.isin(ranks)].geometry
+              if g is not None and not g.is_empty] if (W is not None and len(W) and "waterway" in W) else []
         corridor = (rasterize([(g, 1) for g in ww], out_shape=shape, transform=T, fill=0, all_touched=True) > 0) \
             & valid if ww else np.zeros(shape, bool)
-        sr = sea_route(path, np.where(valid, z0, np.nan), corridor, near_sea, z_ref - P["extend_drop_m"], res,
-                       P["sea_route_max_m"])
-        if sr is not None:
+        sr = None if len(hit) else sea_route(path, np.where(valid, z0, np.nan), corridor, near_sea,
+                                             z_ref - P["extend_drop_m"], res, P["sea_route_max_m"])
+        if sr is not None:                            # (a path that comes near the sea is left as it is)
             i, route_, sr_m = sr
             path = np.r_[path[:i], route_]
-            o = int(path[-1])
-            flw = reroute(z, RN.NODATA, T, [o])
+            flw = reroute(z, RN.NODATA, T, [int(path[-1])])
             upa = flw.upstream_area("m2").ravel()
-            line = LineString([_xy(T, *divmod(int(k), shape[1])) for k in path])
-            oxy2 = _xy(T, *divmod(o, shape[1]))
             why = f"{why}; then along the mapped waterways to the sea ({sr_m:.0f} m)"
-            rec.update(extend_m=round(float(line.length), 1), extend_stop=why, outlet_x=oxy2[0], outlet_y=oxy2[1],
-                       sea_route_m=round(sr_m, 1))
+            rec["sea_route_m"] = round(sr_m, 1)
+            o = int(path[-1])
+            line = LineString([_xy(T, *divmod(int(k), shape[1])) for k in path]) if len(path) >= 2 else None
+            oxy2 = _xy(T, *divmod(o, shape[1]))
+            rec.update(extend_m=round(float(line.length) if line is not None else 0.0, 1), extend_stop=why,
+                       outlet_x=oxy2[0], outlet_y=oxy2[1])
         else:
-            rec["sea_route"] = "no mapped waterway from the path to the sea"
+            rec["sea_route"] = "the path comes near the sea" if len(hit) else "no mapped waterway from the path to the sea"
     # 3b. other mouths (Matt, 12 Dec: NZ rivers often end in several mouths): ground of MfE's polygon draining to
     # another mouth, joined to the main system by a channel, is the same catchment with another outlet
     extra = []

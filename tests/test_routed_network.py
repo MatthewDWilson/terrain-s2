@@ -600,6 +600,43 @@ def test_stage_a_v4_a_side_channel_meeting_the_river_past_the_path(tmp_path):
     assert len(gpd.read_file(cd / "network_a.gpkg", layer="outlet")) == 1
 
 
+def _drained_lowland():
+    """Kaikokopu (12 Dec): flat ground at 0.1 m; a canal (burned to -4.8 m) in column 10 from row 30 north to the sea
+    (row 0); a deeper drain (-5.8 m) from it east along row 30 to the grid's edge."""
+    z = np.full((40, 40), 0.1, np.float32)
+    z[1:31, 10] = -4.8
+    z[30, 10:] = -5.8
+    return z
+
+
+def test_sea_route_along_the_mapped_canal():
+    from terrain_s2.catchment_refine import sea_route
+    z = _drained_lowland()
+    corridor = np.zeros(z.shape, bool)
+    corridor[:, 9:12] = True                              # the OSM canal, buffered
+    near_sea = np.zeros(z.shape, bool)
+    near_sea[:2] = True
+    path = [30 * 40 + c for c in range(10, 30)]           # the routing's way: east along the drain
+    i, route, m = sea_route(path, z.astype(float), corridor, near_sea, -2.1, 5.0, 5000.0)
+    assert i == 0 and route[0] == path[0]
+    rr, cc = np.divmod(route, 40)
+    assert rr[-1] <= 1 and (cc == 10).all() and m == pytest.approx(29 * 5.0, abs=6)   # up the bed to the sea
+    assert sea_route(path, z.astype(float), corridor, near_sea, -2.1, 5.0, 50.0) is None   # too far
+    assert sea_route(path, z.astype(float), np.zeros(z.shape, bool), near_sea, -2.1, 5.0, 5000.0) is None
+
+
+def test_reroute_to_the_sea_end():
+    import pyflwdir
+    from terrain_s2.catchment_refine import reroute, trace_down
+    from rasterio.transform import Affine as A
+    z = _drained_lowland()
+    T = A(5, 0, 0, 0, -5, 200)
+    f0 = pyflwdir.from_dem(z, nodata=RN.NODATA, transform=T, latlon=False, outlets="edge")
+    assert trace_down(f0.idxs_ds, 20 * 40 + 10, 10000)[-1] == 30 * 40 + 39      # the deeper drain wins at first
+    f1 = reroute(z, RN.NODATA, T, [1 * 40 + 10])
+    assert trace_down(f1.idxs_ds, 20 * 40 + 10, 10000)[-1] == 1 * 40 + 10       # then the canal runs to the sea
+
+
 def test_stage_a_v4_onto_flat_water(tmp_path):
     """Like 4383 (3 Dec): the estuary is a flat water surface above the target level, so the path never gets 2 m below
     MHWS. It must stop at the water's edge (not wander 1 km across the water or along its shore), and the catchment
