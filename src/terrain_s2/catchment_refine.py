@@ -20,8 +20,8 @@ channels below MHWS. Here:
    what the path already drains and at least ``join_min_km2`` (another river sharing the estuary: stopping there keeps
    the two apart), or ``extend_max_m`` is reached, or the DEM ends.
 3b. **Other mouths** (``multi_outlet``; Matt, 12 Dec: NZ rivers often end in several mouths, an oversight of the one
-   outlet design): ground of MfE's polygon that drains to another mouth (``other_mouths``: enough of it, and mostly
-   from the polygon) is the same catchment when a channel joins it to the main system (a connected system of mapped
+   outlet design): ground of MfE's polygon that drains to another mouth (``other_mouths``: enough of it, mostly from
+   the polygon, and at the sea: not ground draining inland off the window) is the same catchment when a channel joins it to the main system (a connected system of mapped
    lines and detected reaches running in both basins); its exit is where its flow leaves the polygon and its path runs
    down the same way, from its own reference level. Mouths no channel joins are left out (they are other catchments).
    ``other_outlets`` in the record; stage A routes to every outlet.
@@ -44,7 +44,7 @@ import numpy as np
 DEFAULTS = dict(refine_catchment=True, window_m=1500.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
                 flank_m=25.0, flat_m=0.02, join_jump=0.2, join_min_km2=0.5, refine_min_km2=0.5, refine_max_change=0.3,
                 refine_min_iou=0.7, exit_snap_m=50.0, multi_outlet=True, mouth_min_km2=0.5, mouth_min_share=0.05,
-                mouth_inside_share=0.5, link_min_m=200.0, link_tol_m=2.0, link_step_m=5.0)
+                mouth_inside_share=0.5, link_min_m=200.0, link_tol_m=2.0, link_step_m=5.0, mouth_max_rise_m=2.0)
 
 
 def _cell(T, shape, x, y):
@@ -122,15 +122,17 @@ def snap_exit(xy, T, valid, upa, inside, P):
     return int(rr[j]), int(cc[j])
 
 
-def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None):
+def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None, zpit=None, z_ref=None):
     """The other mouths of the catchment whose outlet is cell ``o`` (see the module docstring, step 3b): the pits of the
     window's routing (``flw``, every edge an outlet) other than ``o``'s, draining at least ``mouth_min_km2`` and
-    ``mouth_min_share`` of MfE's polygon (``cm``), and that mostly (``mouth_inside_share`` of their basin), joined to the
+    ``mouth_min_share`` of MfE's polygon (``cm``), and that mostly (``mouth_inside_share`` of their basin), at the sea
+    (the pit no more than ``mouth_max_rise_m`` above the main exit's reference level ``z_ref``), joined to the
     main mouth by a channel: one connected system of ``links`` (the mapped lines and the detected reaches at the
     evidence threshold, ends within ``link_tol_m``) running at least ``link_min_m`` in both basins (or through others
     so joined). Kaikokopu (12 Dec): 117 and 49 km2 mouths 2.3 km apart, no OSM line between them, 29 detected reaches
     (5.5 km) across the divide. Returns [dict(exit=cell index where its flow leaves the polygon, inside_km2, link_m)],
-    largest first."""
+    largest first; ``rec["mouths"]``: the largest other pits by area from the polygon, each with why it was or was not
+    taken."""
     import pandas as pd
     import shapely
     from shapely import STRtree
@@ -145,9 +147,29 @@ def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None):
     inside = np.bincount(lab[cm & valid].ravel(), minlength=n) * cell
     total = np.bincount(lab[valid].ravel(), minlength=n) * cell
     amin = max(P["mouth_min_km2"] * 1e6, P["mouth_min_share"] * float(cm.sum()) * cell)
-    cand = [k for k in range(1, n) if k != main and inside[k] >= amin and inside[k] >= P["mouth_inside_share"] * total[k]]
+    pits = np.asarray(flw.idxs_pit, int)
+    pit_of = {int(lab.ravel()[p]): int(p) for p in pits}
+    # a mouth is at the sea: its pit no higher than ``mouth_max_rise_m`` above the main exit's reference level (ground
+    # of the polygon draining inland off the window, 53 m up at the Avon, is not a mouth, 12 Dec)
+    zmax = (z_ref + P["mouth_max_rise_m"]) if z_ref is not None else np.inf
+    big = [k for k in np.argsort(-inside)[:6] if k > 0 and k != main and inside[k] > 0]
+    seen = []
+    cand = []
+    for k in big:
+        zp = float(zpit.ravel()[pit_of[k]]) if (zpit is not None and k in pit_of) else np.nan
+        why = ("small" if inside[k] < amin else "mostly outside the polygon"
+               if inside[k] < P["mouth_inside_share"] * total[k] else "not at the sea" if zp > zmax else "")
+        x_, y_ = _xy(T, *divmod(pit_of.get(k, 0), shape[1]))
+        seen.append(dict(x=x_, y=y_, inside_km2=round(float(inside[k]) / 1e6, 3),
+                         total_km2=round(float(total[k]) / 1e6, 3), z=round(zp, 2), reason=why or "candidate"))
+        if not why:
+            cand.append(k)
+    cand += [k for k in range(1, n) if k not in big and k != main and inside[k] >= amin
+             and inside[k] >= P["mouth_inside_share"] * total[k]
+             and not (zpit is not None and k in pit_of and float(zpit.ravel()[pit_of[k]]) > zmax)]
     if rec is not None:
         rec["mouths_considered"] = len(cand)
+        rec["mouths"] = seen
     if not cand:
         return []
     geoms = np.asarray([g for g in links if g is not None and not g.is_empty], object)
@@ -191,7 +213,13 @@ def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None):
     up = upa.reshape(shape)
     for k in cand:
         if ub.find(k) != ub.find(main):
+            for m in (rec or {}).get("mouths", []):
+                if m["reason"] == "candidate" and k in pit_of and _xy(T, *divmod(pit_of[k], shape[1])) == (m["x"], m["y"]):
+                    m["reason"] = "not joined by a channel"
             continue
+        for m in (rec or {}).get("mouths", []):
+            if k in pit_of and _xy(T, *divmod(pit_of[k], shape[1])) == (m["x"], m["y"]):
+                m["reason"] = "joined"
         sel = (lab == k) & cm & valid
         e = int(np.argmax(np.where(sel, up, -np.inf)))
         out.append(dict(exit=e, inside_km2=round(float(inside[k]) / 1e6, 3), link_m=link.get(k, 0.0)))
@@ -322,7 +350,7 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     # another mouth, joined to the main system by a channel, is the same catchment with another outlet
     outs, extra = [o], []
     if P["multi_outlet"] and links is not None and len(links):
-        for m in other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec):
+        for m in other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec, zpit=z0, z_ref=z_ref):
             ex_c = m["exit"]
             zr, rs = ref_level(*_xy(T, *divmod(ex_c, shape[1])))
             if zr is None:

@@ -570,6 +570,7 @@ def test_stage_a_v4_two_mouths(tmp_path, linked):
         assert len(P_) == 2
     else:
         assert "other_outlets" not in c and len(O) == 1
+        assert [m["reason"] for m in c["mouths"] if m["inside_km2"] > 0.5] == ["not joined by a channel"], c["mouths"]
 
 
 def test_stage_a_v4_onto_flat_water(tmp_path):
