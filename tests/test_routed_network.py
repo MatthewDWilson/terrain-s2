@@ -520,6 +520,58 @@ def test_stage_a_v4_exit_into_an_estuary_without_returns(tmp_path):
     assert "no DEM on the boundary" not in str(c.get("reason"))
 
 
+def _two_mouths_z(X, Y):
+    """Two valleys (y 300 and 750) falling east to their own mouths on tidal flats beyond x 1950, a low divide between
+    them (0.9 m at y 525); divides falling outwards on the other edges."""
+    v = 0.004 * np.minimum(np.abs(Y - 300), np.abs(Y - 750))
+    z = 4.0 - X * 0.002 + v
+    z = np.where(Y < 0, 4.0 - X * 0.002 + 1.2 + 0.01 * Y, z)
+    z = np.where(Y > 1000, 4.0 - X * 0.002 + 1.0 - 0.01 * (Y - 1000), z)
+    z = np.where(X < 0, 4.0 + v + 0.01 * X, z)
+    return np.where(X > 1950, -2.5 + 0.001 * np.minimum(np.abs(Y - 300), np.abs(Y - 750)), z)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_stage_a_v4_two_mouths(tmp_path, linked):
+    """Kaikokopu (12 Dec): MfE's polygon holds two valleys with their own mouths. Joined by a detected channel across
+    the divide, they are one catchment with two outlets (Matt); not joined, the second mouth is left out (another
+    catchment's), and here the guard keeps MfE's polygon."""
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["R"]), geometry=[L([(50, 300), (2150, 300)])], crs=2193)
+    t1 = [_reach(L([(50, 300), (1000, 300)])), _reach(L([(50, 750), (1000, 750)]))]
+    t2 = [_reach(L([(1000, 300), (1950, 300)])), _reach(L([(1000, 750), (1950, 750)]))]
+    if linked:
+        t1.append(_reach(L([(990, 300), (990, 750)])))
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, [])):
+        _tile_z(tmp_path, name, x0, _two_mouths_z, r, waterways=main,
+                coast=L([(2190, 0), (2190, 1000)]) if name == "T3" else None)
+    cd = tmp_path / "catchments" / "two"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0),
+                         log=lambda m: None)
+    c = s["catchment_area"]
+    O = gpd.read_file(cd / "network_a.gpkg", layer="outlet")
+    if linked:
+        assert c["source"] == "lidar" and len(c["other_outlets"]) == 1 and c["iou"] > 0.8, c
+        assert len(O) == 2 and list(O.kind) == ["outlet", "other mouth"]
+        ys = sorted(O.geometry.y)
+        assert abs(ys[0] - 300) < 10 and abs(ys[1] - 750) < 10 and (O.geometry.x > 1800).all()
+        assert len(s["outlet"]["others"]) == 1
+        N = gpd.read_file(cd / "network_a.gpkg", layer="channels")
+        from shapely import union_all
+        from shapely.geometry import Point
+        u = union_all(N[N.class_v2 != "flow path"].geometry.to_numpy())
+        assert u.distance(Point(1500, 750)) < 10 and u.distance(Point(1500, 300)) < 10     # both valleys mapped
+        P_ = gpd.read_file(cd / "network_a.gpkg", layer="outlet_path")
+        assert len(P_) == 2
+    else:
+        assert "other_outlets" not in c and len(O) == 1
+
+
 def test_stage_a_v4_onto_flat_water(tmp_path):
     """Like 4383 (3 Dec): the estuary is a flat water surface above the target level, so the path never gets 2 m below
     MHWS. It must stop at the water's edge (not wander 1 km across the water or along its shore), and the catchment

@@ -7,8 +7,9 @@
 Each folder holds pass 1's ``catchment.gpkg`` (MfE's polygon) and ``network_a.gpkg`` (layers ``catchment``, the
 catchment stage A used, from the LiDAR or MfE's, and ``outlet``). Rules, the same whatever the order:
 
-1. **Merge where outlets drain through another catchment.** Catchment A merges with B when A's outlet lies inside B's
-   pass 1 catchment (A drains through B: in an estuary, B's flats). Merged groups take the identity of the member with
+1. **Merge where outlets drain through another catchment.** Catchment A merges with B when one of A's outlets (a
+   catchment may have several mouths, 12 Dec) lies inside B's pass 1 catchment (A drains through B: in an estuary, B's
+   flats); the merged group keeps its members' outlets that drain through no other member, the kept member's first. Merged groups take the identity of the member with
    the largest pass 1 area; the others are recorded in ``merged_ids`` and none disappears unreported. An MfE "catchment"
    lying almost wholly on tidal flats or water is the usual case (catch_id 8680 at 4383's outlet, 3 Dec 2026).
 2. **Contested ground** (claimed by two groups after merging) goes to the group whose MfE polygon holds it, else to the
@@ -20,7 +21,7 @@ catchment stage A used, from the LiDAR or MfE's, and ``outlet``). Rules, the sam
 
 Writes ``--out`` with layers ``catchments`` (id, merged_ids, members, area_km2, area_pass1_km2, source), ``contested``
 and ``unclaimed``, and prints a summary. With ``--write-back``, each kept group's folder gets ``catchment_final`` (the
-reconciled polygon) and ``outlet_final`` (its outlet) in ``catchment.gpkg``, which stage A then uses as they are (a
+reconciled polygon) and ``outlet_final`` (its outlets, the main one first) in ``catchment.gpkg``, which stage A then uses as they are (a
 merged member's folder gets a note instead); rerun stage A on those folders.
 """
 import argparse
@@ -43,32 +44,37 @@ def load(folder):
     poly = gpd.read_file(a, layer="catchment").to_crs(2193).geometry.union_all() if "catchment" in layers \
         else mfe.geometry.union_all()
     src = str(gpd.read_file(a, layer="catchment").source.iloc[0]) if "catchment" in layers else "mfe"
-    out = gpd.read_file(a, layer="outlet").to_crs(2193).geometry.iloc[0] if "outlet" in layers else None
-    return dict(id=cid, folder=f, mfe=mfe.geometry.union_all(), poly=poly, outlet=out, source=src)
+    outs = list(gpd.read_file(a, layer="outlet").to_crs(2193).geometry) if "outlet" in layers else []
+    return dict(id=cid, folder=f, mfe=mfe.geometry.union_all(), poly=poly, outlets=outs, source=src)
 
 
 def reconcile(cats, tol_m=10.0, unclaimed="report"):
-    """(groups, contested, unclaimed): groups as dicts with id, members, polygon, outlet, mfe; see the module."""
+    """(groups, contested, unclaimed): groups as dicts with id, members, polygon, outlets, mfe; see the module."""
     from shapely.ops import unary_union
 
     from terrain_s2.connectivity import _UF
     n = len(cats)
     uf = _UF(n)
+    through = {}                                   # (member, outlet number) -> drains through another member
     for i, a in enumerate(cats):
-        if a["outlet"] is None:
-            continue
-        for j, b in enumerate(cats):
-            if i != j and b["poly"].buffer(tol_m).contains(a["outlet"]):
-                uf.union(i, j)
+        for k, q in enumerate(a.get("outlets") or []):
+            for j, b in enumerate(cats):
+                if i != j and b["poly"].buffer(tol_m).contains(q):
+                    uf.union(i, j)
+                    through[(i, k)] = True
     lab = uf.labels()
     groups = []
     for g in sorted(set(lab)):
-        mem = [cats[i] for i in range(n) if lab[i] == g]
+        idx = [i for i in range(n) if lab[i] == g]
+        mem = [cats[i] for i in idx]
         keep = max(mem, key=lambda c: (c["poly"].area, c["id"]))
+        # the group's outlets: its members' that drain through no other member, the kept member's first
+        outs = [q for i in sorted(idx, key=lambda i: cats[i] is not keep)
+                for k, q in enumerate(cats[i].get("outlets") or []) if not through.get((i, k))]
         groups.append(dict(id=keep["id"], keep=keep, members=sorted(c["id"] for c in mem),
                            merged_ids=sorted(c["id"] for c in mem if c is not keep),
                            poly=unary_union([c["poly"] for c in mem]), mfe=unary_union([c["mfe"] for c in mem]),
-                           outlet=keep["outlet"], area_pass1=sum(c["poly"].area for c in mem)))
+                           outlets=outs, area_pass1=sum(c["poly"].area for c in mem)))
     contested = []
     for i in range(len(groups)):
         for j in range(i + 1, len(groups)):
@@ -131,9 +137,9 @@ def main():
             f = g["keep"]["folder"] / "catchment.gpkg"
             gpd.GeoDataFrame([dict(id=g["id"], merged_ids=",".join(g["merged_ids"]))], geometry=[g["poly"]],
                              crs=2193).to_file(f, layer="catchment_final", driver="GPKG")
-            if g["outlet"] is not None:
-                gpd.GeoDataFrame([dict(id=g["id"])], geometry=[g["outlet"]], crs=2193).to_file(
-                    f, layer="outlet_final", driver="GPKG")
+            if g["outlets"]:
+                gpd.GeoDataFrame([dict(id=g["id"], main=k == 0) for k in range(len(g["outlets"]))],
+                                 geometry=g["outlets"], crs=2193).to_file(f, layer="outlet_final", driver="GPKG")
             for c in cats:
                 if c["id"] in g["merged_ids"]:
                     (c["folder"] / "MERGED.json").write_text(json.dumps(dict(merged_into=g["id"],

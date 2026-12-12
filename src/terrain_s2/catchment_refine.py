@@ -19,7 +19,13 @@ channels below MHWS. Here:
    where the routed path only wanders), or another channel joins it whose own catchment is more than ``join_jump`` of
    what the path already drains and at least ``join_min_km2`` (another river sharing the estuary: stopping there keeps
    the two apart), or ``extend_max_m`` is reached, or the DEM ends.
-4. **The catchment from the LiDAR**: every cell of the window whose flow, on the same routing, reaches the new outlet,
+3b. **Other mouths** (``multi_outlet``; Matt, 12 Dec: NZ rivers often end in several mouths, an oversight of the one
+   outlet design): ground of MfE's polygon that drains to another mouth (``other_mouths``: enough of it, and mostly
+   from the polygon) is the same catchment when a channel joins it to the main system (a connected system of mapped
+   lines and detected reaches running in both basins); its exit is where its flow leaves the polygon and its path runs
+   down the same way, from its own reference level. Mouths no channel joins are left out (they are other catchments).
+   ``other_outlets`` in the record; stage A routes to every outlet.
+4. **The catchment from the LiDAR**: every cell of the window whose flow, on the same routing, reaches the new outlet(s),
    with nothing excluded away from the river (Matt, 3 Dec: a corridor of 100 m around the path left a 200 m strip down
    the channel and cut out ground to the north and south that drains through the outlet). ``window_edge_km``: how much
    of the catchment's edge lies on the window's (more than 0: ``window_m`` may be too small there).
@@ -28,7 +34,8 @@ channels below MHWS. Here:
    reported.
 
 ``refine`` returns (polygon or None, outlet (x, y) or None, record, path line or None). The record carries the areas,
-the overlap, the levels, the path length and the reason when MfE's polygon is kept.
+the overlap, the levels, the path length and the reason when MfE's polygon is kept; ``_extra`` (popped by the caller)
+holds the other outlets' ((x, y), path line).
 """
 from __future__ import annotations
 
@@ -36,7 +43,8 @@ import numpy as np
 
 DEFAULTS = dict(refine_catchment=True, window_m=1500.0, extend_max_m=1000.0, extend_drop_m=2.0, ref_radius_m=100.0,
                 flank_m=25.0, flat_m=0.02, join_jump=0.2, join_min_km2=0.5, refine_min_km2=0.5, refine_max_change=0.3,
-                refine_min_iou=0.7, exit_snap_m=50.0)
+                refine_min_iou=0.7, exit_snap_m=50.0, multi_outlet=True, mouth_min_km2=0.5, mouth_min_share=0.05,
+                mouth_inside_share=0.5, link_min_m=200.0, link_tol_m=2.0, link_step_m=5.0)
 
 
 def _cell(T, shape, x, y):
@@ -114,7 +122,83 @@ def snap_exit(xy, T, valid, upa, inside, P):
     return int(rr[j]), int(cc[j])
 
 
-def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P, log=print):
+def other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec=None):
+    """The other mouths of the catchment whose outlet is cell ``o`` (see the module docstring, step 3b): the pits of the
+    window's routing (``flw``, every edge an outlet) other than ``o``'s, draining at least ``mouth_min_km2`` and
+    ``mouth_min_share`` of MfE's polygon (``cm``), and that mostly (``mouth_inside_share`` of their basin), joined to the
+    main mouth by a channel: one connected system of ``links`` (the mapped lines and the detected reaches at the
+    evidence threshold, ends within ``link_tol_m``) running at least ``link_min_m`` in both basins (or through others
+    so joined). Kaikokopu (12 Dec): 117 and 49 km2 mouths 2.3 km apart, no OSM line between them, 29 detected reaches
+    (5.5 km) across the divide. Returns [dict(exit=cell index where its flow leaves the polygon, inside_km2, link_m)],
+    largest first."""
+    import pandas as pd
+    import shapely
+    from shapely import STRtree
+
+    from .connectivity import _UF
+    lab = np.asarray(flw.basins()).reshape(shape)
+    main = int(lab.ravel()[o])
+    if main <= 0:
+        return []
+    n = int(lab.max()) + 1
+    cell = res * res
+    inside = np.bincount(lab[cm & valid].ravel(), minlength=n) * cell
+    total = np.bincount(lab[valid].ravel(), minlength=n) * cell
+    amin = max(P["mouth_min_km2"] * 1e6, P["mouth_min_share"] * float(cm.sum()) * cell)
+    cand = [k for k in range(1, n) if k != main and inside[k] >= amin and inside[k] >= P["mouth_inside_share"] * total[k]]
+    if rec is not None:
+        rec["mouths_considered"] = len(cand)
+    if not cand:
+        return []
+    geoms = np.asarray([g for g in links if g is not None and not g.is_empty], object)
+    if not len(geoms):
+        return []
+    a, b = STRtree(geoms).query(geoms, predicate="dwithin", distance=P["link_tol_m"])
+    uf = _UF(len(geoms))
+    for i, j in zip(a, b):
+        if i != j:
+            uf.union(int(i), int(j))
+    comp = np.array([uf.find(k) for k in range(len(geoms))])
+    step = P["link_step_m"]
+    pts, owner = [], []
+    for k, g in enumerate(geoms):
+        d = np.arange(step / 2, g.length, step)
+        if len(d):
+            pts.append(shapely.get_coordinates(shapely.line_interpolate_point(g, d)))
+            owner.append(np.full(len(d), k))
+    if not pts:
+        return []
+    xy, owner = np.vstack(pts), np.concatenate(owner)
+    r = ((T.f - xy[:, 1]) // abs(T.e)).astype(int)
+    c = ((xy[:, 0] - T.c) // T.a).astype(int)
+    ok = (r >= 0) & (r < shape[0]) & (c >= 0) & (c < shape[1])
+    lb = np.zeros(len(xy), int)
+    lb[ok] = lab[r[ok], c[ok]]
+    t = pd.DataFrame(dict(comp=comp[owner], lab=lb))
+    t = t[t.lab > 0].groupby(["comp", "lab"]).size().mul(step).rename("m").reset_index()
+    t = t[t.m >= P["link_min_m"]]
+    ub = _UF(n)
+    for _, g in t.groupby("comp"):
+        ls = g.lab.to_numpy()
+        for k in ls[1:]:
+            ub.union(int(ls[0]), int(k))
+    link = {}
+    for _, g in t.groupby("comp"):
+        if len(g) > 1:
+            for k, m in zip(g.lab, g.m):
+                link[int(k)] = max(link.get(int(k), 0.0), float(m))
+    out = []
+    up = upa.reshape(shape)
+    for k in cand:
+        if ub.find(k) != ub.find(main):
+            continue
+        sel = (lab == k) & cm & valid
+        e = int(np.argmax(np.where(sel, up, -np.inf)))
+        out.append(dict(exit=e, inside_km2=round(float(inside[k]) / 1e6, 3), link_m=link.get(k, 0.0)))
+    return sorted(out, key=lambda m: -m["inside_km2"])
+
+
+def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P, log=print, links=None):
     import pyflwdir
     from rasterio.features import rasterize, shapes
     from scipy import ndimage as ndi
@@ -163,66 +247,102 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     edge = cm & ndi.binary_dilation(~cm, structure=np.ones((3, 3), bool))
     er, ec = np.nonzero(edge & valid)
     ex, ey = T.c + (ec + 0.5) * res, T.f - (er + 0.5) * res
-    near = np.hypot(ex - rec["exit_x"], ey - rec["exit_y"]) <= P["ref_radius_m"]
-    if near.any():
-        z_ref = float(np.median(z[er[near], ec[near]]))
-        rec["ref_source"] = "boundary"
-    else:                                         # the boundary there is over water (an estuary: the Avon, 11 Dec)
-        vr, vc = np.nonzero(valid)
-        vx, vy = T.c + (vc + 0.5) * res, T.f - (vr + 0.5) * res
-        around = np.hypot(vx - rec["exit_x"], vy - rec["exit_y"]) <= P["ref_radius_m"]
-        if not around.any():
-            return None, None, dict(rec, reason="no DEM near the exit"), None
-        z_ref = float(np.median(z0[vr[around], vc[around]]))
-        rec["ref_source"] = "around the exit"
-    target = z_ref - P["extend_drop_m"]
-    rec.update(z_ref=round(z_ref, 2), z_target=round(target, 2))
-    path =trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
+    vr, vc = np.nonzero(valid)
+    vx, vy = T.c + (vc + 0.5) * res, T.f - (vr + 0.5) * res
     fk = max(1, int(round(P["flank_m"] / res)))
-    # open water: flat (within flat_m over 3 x 3 cells, on the LiDAR's own surface before breaching) and below the
-    # reference level, or beside such cells (the path stops on reaching it, not after running along its shore)
     zv = np.where(valid, z0, np.nan)
     with np.errstate(invalid="ignore"):
         rng = ndi.maximum_filter(np.nan_to_num(zv, nan=-1e9), 3) - ndi.minimum_filter(np.nan_to_num(zv, nan=1e9), 3)
-        water = valid & (rng <= P["flat_m"]) & (z0 < z_ref)
-    water = ndi.binary_dilation(water, structure=np.ones((3, 3), bool)) & valid
-    stop, why = len(path) - 1, "distance or the DEM's edge"
-    dist = 0.0
-    for i, idx in enumerate(path):
-        r, c = divmod(int(idx), shape[1])
-        if i:
-            pr, pc = divmod(int(path[i - 1]), shape[1])
-            dist += res * np.hypot(r - pr, c - pc)
-            if dist > P["extend_max_m"]:
-                stop, why = i - 1, "distance"
+
+    def ref_level(x, y):
+        """(level, source) at an exit: MfE's boundary near it, else the LiDAR around it; (None, None) if neither."""
+        near = np.hypot(ex - x, ey - y) <= P["ref_radius_m"]
+        if near.any():
+            return float(np.median(z[er[near], ec[near]])), "boundary"
+        around = np.hypot(vx - x, vy - y) <= P["ref_radius_m"]   # the boundary over water (the Avon estuary, 11 Dec)
+        if around.any():
+            return float(np.median(z0[vr[around], vc[around]])), "around the exit"
+        return None, None
+
+    def extend(r0, c0, z_ref):
+        """(path, reason it stops, km2 of the channel that joins or None) from the exit cell (see the docstring)."""
+        target = z_ref - P["extend_drop_m"]
+        path = trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)
+        # open water: flat (within flat_m over 3 x 3 cells, on the LiDAR's own surface before breaching) and below the
+        # reference level, or beside such cells (the path stops on reaching it, not after running along its shore)
+        with np.errstate(invalid="ignore"):
+            water = valid & (rng <= P["flat_m"]) & (z0 < z_ref)
+        water = ndi.binary_dilation(water, structure=np.ones((3, 3), bool)) & valid
+        stop, why = len(path) - 1, "distance or the DEM's edge"
+        dist = 0.0
+        for i, idx in enumerate(path):
+            r, c = divmod(int(idx), shape[1])
+            if i:
+                pr, pc = divmod(int(path[i - 1]), shape[1])
+                dist += res * np.hypot(r - pr, c - pc)
+                if dist > P["extend_max_m"]:
+                    stop, why = i - 1, "distance"
+                    break
+            if cm[r, c]:
+                continue                              # still inside MfE's polygon
+            w = z[max(r - fk, 0):r + fk + 1, max(c - fk, 0):c + fk + 1]
+            w = w[w != RN.NODATA]
+            if w.size and float(np.median(w)) <= target:
+                stop, why = i, "below the target level"
                 break
-        if cm[r, c]:
-            continue                              # still inside MfE's polygon
-        w = z[max(r - fk, 0):r + fk + 1, max(c - fk, 0):c + fk + 1]
-        w = w[w != RN.NODATA]
-        if w.size and float(np.median(w)) <= target:
-            stop, why = i, "below the target level"
-            break
-        if water[r, c]:
-            stop, why = i, "open water (a flat surface below the reference level)"
-            break
-    outside =np.array([not cm.ravel()[int(i)] for i in path])
-    def inside_share(i):                          # the share of the joining ground inside MfE's polygon
-        add = (flw.basins(idxs=np.array([path[i]])) > 0) & ~(flw.basins(idxs=np.array([path[i - 1]])) > 0)
-        return float((add & cm).sum()) / max(int(add.sum()), 1)
-    j = confluence_stop(path[:stop + 1], upa, outside[:stop + 1], P, inside_share)
-    if j is not None:
-        rec["joined_km2"] = round(float(upa[path[j]] - upa[path[j - 1]]) / 1e6, 3)
-        stop, why = j - 1, f"another channel joins (+{rec['joined_km2']} km2)"
-    path = path[:stop + 1]
+            if water[r, c]:
+                stop, why = i, "open water (a flat surface below the reference level)"
+                break
+        outside = np.array([not cm.ravel()[int(i)] for i in path])
+
+        def inside_share(i):                          # the share of the joining ground inside MfE's polygon
+            add = (flw.basins(idxs=np.array([path[i]])) > 0) & ~(flw.basins(idxs=np.array([path[i - 1]])) > 0)
+            return float((add & cm).sum()) / max(int(add.sum()), 1)
+        j = confluence_stop(path[:stop + 1], upa, outside[:stop + 1], P, inside_share)
+        joined = None
+        if j is not None:
+            joined = round(float(upa[path[j]] - upa[path[j - 1]]) / 1e6, 3)
+            stop, why = j - 1, f"another channel joins (+{joined} km2)"
+        return path[:stop + 1], why, joined
+
+    z_ref, rsrc = ref_level(rec["exit_x"], rec["exit_y"])
+    if z_ref is None:
+        return None, None, dict(rec, reason="no DEM near the exit"), None
+    rec.update(ref_source=rsrc, z_ref=round(z_ref, 2), z_target=round(z_ref - P["extend_drop_m"], 2))
+    path, why, joined = extend(r0, c0, z_ref)
+    if joined is not None:
+        rec["joined_km2"] = joined
     pts = [_xy(T, *divmod(int(i), shape[1])) for i in path]
     line = LineString(pts) if len(pts) >= 2 else None
     o = int(path[-1])
     oxy2 = _xy(T, *divmod(o, shape[1]))
     rec.update(extend_m=round(float(line.length) if line is not None else 0.0, 1), extend_stop=why,
                outlet_x=oxy2[0], outlet_y=oxy2[1])
-    # 4. the catchment from the LiDAR: every cell of the window whose flow reaches the new outlet
-    basin = flw.basins(idxs=np.array([o])) > 0
+    # 3b. other mouths (Matt, 12 Dec: NZ rivers often end in several mouths): ground of MfE's polygon draining to
+    # another mouth, joined to the main system by a channel, is the same catchment with another outlet
+    outs, extra = [o], []
+    if P["multi_outlet"] and links is not None and len(links):
+        for m in other_mouths(flw, upa, valid, cm, o, links, T, shape, res, P, rec):
+            ex_c = m["exit"]
+            zr, rs = ref_level(*_xy(T, *divmod(ex_c, shape[1])))
+            if zr is None:
+                continue
+            pth, why2, _ = extend(*divmod(ex_c, shape[1]), zr)
+            o2 = int(pth[-1])
+            xy2 = _xy(T, *divmod(o2, shape[1]))
+            ln = LineString([_xy(T, *divmod(int(i), shape[1])) for i in pth]) if len(pth) >= 2 else None
+            outs.append(o2)
+            extra.append(dict(x=xy2[0], y=xy2[1], area_inside_km2=m["inside_km2"], link_m=m["link_m"],
+                              extend_m=round(float(ln.length) if ln is not None else 0.0, 1), extend_stop=why2,
+                              z_ref=round(zr, 2), ref_source=rs, _line=ln))
+    if extra:
+        rec["other_outlets"] = [{k: v for k, v in e.items() if k != "_line"} for e in extra]
+        rec["_extra"] = [((e["x"], e["y"]), e["_line"]) for e in extra]
+        log(f"catchment: {len(extra)} other mouth(s) joined to the main system: "
+            + "; ".join(f"{e['x']:.0f}, {e['y']:.0f} ({e['area_inside_km2']} km2 of MfE's, linked by {e['link_m']:.0f} m)"
+                        for e in extra))
+    # 4. the catchment from the LiDAR: every cell of the window whose flow reaches the new outlet(s)
+    basin = flw.basins(idxs=np.array(outs)) > 0
     if not basin.any():
         return None, None, dict(rec, reason="no cells drain to the outlet"), line
     rim = win & ndi.binary_dilation(~win, structure=np.ones((3, 3), bool))

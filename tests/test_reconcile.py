@@ -14,7 +14,22 @@ spec.loader.exec_module(RC)
 
 
 def _cat(i, mfe, poly, outlet, src="lidar"):
-    return dict(id=i, folder=Path("."), mfe=mfe, poly=poly, outlet=outlet, source=src)
+    outs = list(outlet) if isinstance(outlet, (list, tuple)) else [outlet]
+    return dict(id=i, folder=Path("."), mfe=mfe, poly=poly, outlets=outs, source=src)
+
+
+def test_a_catchment_with_two_mouths():
+    """Kaikokopu (12 Dec): a catchment with two mouths. A flats 'catchment' at its second mouth merges into it: the
+    group's outlets are its first mouth (first) and the flats' outlet, its second mouth draining through the flats."""
+    main = _cat("2881", box(0, 0, 1000, 1000), box(0, 0, 1050, 1000), [Point(1040, 200), Point(1040, 800)])
+    flats = _cat("x", box(1000, 700, 1200, 900), box(1000, 700, 1200, 900), Point(1190, 800))
+    for order in ([flats, main], [main, flats]):
+        groups, _, _ = RC.reconcile(order)
+        g = groups[0]
+        assert len(groups) == 1 and g["id"] == "2881" and g["merged_ids"] == ["x"]
+        assert [(q.x, q.y) for q in g["outlets"]] == [(1040, 200), (1190, 800)]
+    alone, _, _ = RC.reconcile([main])
+    assert len(alone[0]["outlets"]) == 2
 
 
 def test_an_estuary_artefact_merges_into_the_catchment_draining_through_it():

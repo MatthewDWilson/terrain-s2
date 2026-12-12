@@ -465,12 +465,40 @@ def edge_cells(z5):
 
 
 def route(z5, T5, outlet):
-    """The flow directions with ``outlet`` as the only outlet (every valid cell drains to it)."""
+    """The flow directions with ``outlet`` as the only outlet (every valid cell drains to it); with a list of cells,
+    every valid cell drains to one of them (other mouths, 12 Dec: ``pyflwdir.dem.fill_depressions`` with the outlets
+    as the only pits; ``from_dem`` does not pass them on)."""
     import pyflwdir
     z = z5.copy()
     valid = z != NODATA
-    z.ravel()[outlet] = float(z[valid].min()) - 100.0
-    return pyflwdir.from_dem(z, nodata=NODATA, transform=T5, latlon=False, outlets="min")
+    low = float(z[valid].min()) - 100.0
+    if np.ndim(outlet) == 0:
+        z.ravel()[outlet] = low
+        return pyflwdir.from_dem(z, nodata=NODATA, transform=T5, latlon=False, outlets="min")
+    idx = np.asarray(outlet, np.int64)
+    z.ravel()[idx] = low
+    d8 = pyflwdir.dem.fill_depressions(z, nodata=NODATA, idxs_pit=idx)[1]
+    return pyflwdir.from_array(d8, ftype="d8", check_ftype=False, transform=T5, latlon=False)
+
+
+def snap_outlets(z5, T5, xys, P, exclude=None):
+    """[(cell index, distance m)] for the other outlets ``xys``: each snapped to the nearest edge cell within
+    ``outlet_snap_m`` (left out if none, or if it is ``exclude``'s cell or one already taken)."""
+    if not xys:
+        return []
+    rr, cc = np.nonzero(edge_cells(z5))
+    if not len(rr):
+        return []
+    ex, ey = T5.c + (cc + 0.5) * T5.a, T5.f + (rr + 0.5) * T5.e
+    out, taken = [], {exclude}
+    for x, y in xys:
+        d = np.hypot(ex - x, ey - y)
+        j = int(np.argmin(d))
+        k = int(rr[j] * z5.shape[1] + cc[j])
+        if d[j] <= P["outlet_snap_m"] and k not in taken:
+            out.append((k, round(float(d[j]), 1)))
+            taken.add(k)
+    return out
 
 
 def segments(flw, T5, catchment_mask, P):
@@ -1303,25 +1331,30 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     ev_burn = np.r_[ev, np.full(len(Mp), P["burn_mapped_m"] / P["burn_max_m"])]
     # 2. the catchment (MfE's; from the LiDAR, stage A v4; or the reconciled one), then the conditioned coarse DEM,
     # the outlet, the routing
-    refined, path_line, cand_poly = None, None, None
+    refined, path_line, cand_poly, extra_paths = None, None, None, []
     catch_rec = dict(source="mfe", area_mfe_km2=round(catchment.area / 1e6, 4))
     if fixed is not None and len(fixed):
         catchment = fixed.to_crs(2193).geometry.union_all()
         catch_rec = dict(source="reconciled", area_km2=round(catchment.area / 1e6, 4))
         if fixed_outlet is not None and len(fixed_outlet):
-            g = fixed_outlet.to_crs(2193).geometry.iloc[0]
-            P["outlet_xy"] = (g.x, g.y)
+            gs = list(fixed_outlet.to_crs(2193).geometry)
+            P["outlet_xy"] = (gs[0].x, gs[0].y)
+            P["extra_outlets"] = [(g.x, g.y) for g in gs[1:]]
             P["outlet_method"] = "reconciled"
         refined = catchment
     elif P.get("refine_catchment"):
         from .catchment_refine import refine as refine_catchment
+        links = list(E.geometry[ev_all >= thr])          # the channels that can join two mouths (step 3b)
         poly, oxy_r, rrec, path_line = refine_catchment(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, ways, P,
-                                              log=log)
+                                              log=log, links=links)
         cand_poly = rrec.pop("_polygon", None)
+        extra = rrec.pop("_extra", [])
         catch_rec = dict(rrec, source="lidar" if poly is not None else "mfe")
         if poly is not None:
             catchment, refined = poly, poly
             P["outlet_xy"] = oxy_r
+            P["extra_outlets"] = [xy for xy, _ in extra]
+            extra_paths = [ln for _, ln in extra]
             P["outlet_method"] = "lidar"
             P["outlet_info"] = dict(waterway=rrec.get("waterway"), extend_m=rrec.get("extend_m"))
         else:
@@ -1339,7 +1372,17 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
     outlet, orep = choose_outlet(z5, T5, sea_mask, P, oxy, orec)
     log(f"outlet ({orep['chosen']['method']}) at {orep['chosen']['x']:.0f}, {orep['chosen']['y']:.0f} "
         f"({orep['chosen'].get('waterway') or ''}; beside the sea: {orep['chosen']['coast']})")
-    flw = route(z5, T5, outlet)
+    others = snap_outlets(z5, T5, P.get("extra_outlets") or [], P, exclude=outlet)
+    if others:
+        flw = route(z5, T5, [outlet] + [k for k, _ in others])
+        upa_ = flw.upstream_area("m2").ravel()
+        orep["others"] = [dict(x=float(T5.c + (k % z5.shape[1] + 0.5) * T5.a),
+                               y=float(T5.f + (k // z5.shape[1] + 0.5) * T5.e), snapped_m=d,
+                               area_km2=round(float(upa_[k]) / 1e6, 4)) for k, d in others]
+        orep["chosen"]["area_km2"] = round(float(upa_[outlet]) / 1e6, 4)
+        log(f"other outlets: {orep['others']}")
+    else:
+        flw = route(z5, T5, outlet)
     S = segments(flw, T5, cmask, P)
     upa = flw.upstream_area("m2")
     # 3. evidence along each segment: a mapped line or a detected reach at or above the threshold within evid_dist
@@ -1711,13 +1754,20 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             A_ = pd.DataFrame(attempts)
             gpd.GeoDataFrame(A_, geometry=gpd.points_from_xy(A_.start_x, A_.start_y), crs=2193).to_file(
                 f, layer="joins", driver="GPKG")
-        o = orep["chosen"]
-        gpd.GeoDataFrame([dict(kind="outlet", method=o.get("method"))], geometry=gpd.points_from_xy([o["x"]], [o["y"]]),
-                         crs=2193).to_file(f, layer="outlet", driver="GPKG")
-        gpd.GeoDataFrame([dict(source=catch_rec.get("source"), area_km2=round(catchment.area / 1e6, 4))],
-                         geometry=[catchment], crs=2193).to_file(f, layer="catchment", driver="GPKG")
-        if path_line is not None:
-            gpd.GeoDataFrame([dict(kind="outlet extension", length_m=round(path_line.length, 1))], geometry=[path_line],
+        o = orep["chosen"]                         # the main outlet first, then the other mouths (step 3b)
+        oo = [dict(kind="outlet", method=o.get("method"), area_km2=o.get("area_km2"), x=o["x"], y=o["y"])] + \
+             [dict(kind="other mouth", method=o.get("method"), area_km2=q.get("area_km2"), x=q["x"], y=q["y"])
+              for q in orep.get("others", [])]
+        OO = pd.DataFrame(oo)
+        gpd.GeoDataFrame(OO.drop(columns=["x", "y"]), geometry=gpd.points_from_xy(OO.x, OO.y), crs=2193).to_file(
+            f, layer="outlet", driver="GPKG")
+        gpd.GeoDataFrame([dict(source=catch_rec.get("source"), area_km2=round(catchment.area / 1e6, 4),
+                               outlets=len(oo))], geometry=[catchment], crs=2193).to_file(f, layer="catchment",
+                                                                                          driver="GPKG")
+        pl = [(k, g) for k, g in [("outlet extension", path_line)] + [("other mouth", g) for g in extra_paths]
+              if g is not None]
+        if pl:
+            gpd.GeoDataFrame([dict(kind=k, length_m=round(g.length, 1)) for k, g in pl], geometry=[g for _, g in pl],
                              crs=2193).to_file(f, layer="outlet_path", driver="GPKG")
         if cand_poly is not None:                 # the LiDAR catchment, used or not (the reason says why not)
             gpd.GeoDataFrame([dict(used=refined is not None, reason=catch_rec.get("reason") or "",
