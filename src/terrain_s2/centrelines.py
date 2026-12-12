@@ -19,7 +19,9 @@ each section's extent found on the 1 m DEM:
   threads are the low points within it at least ``braid_thread_m`` below the ground either side
   (``scipy.signal.find_peaks`` prominence, on the profile smoothed over 3 m). A section is braided where, within
   ``braid_window_m`` along the chain, at least ``braid_share`` of the valid sections are ``braid_min_width_m`` wide or
-  more with ``braid_threads`` threads or more. The chain's new line runs through the centres of the braided sections
+  more with ``braid_threads`` threads or more, where the bed falls at least ``braid_min_slope`` over that window (a
+  braided river is a steep gravel bed: 0.002-0.009 on the Waimakariri, Ashley, Ōtaki and Waitaha; the lower Avon's
+  flat floodplain with its ponds passed the width and thread tests with no fall at all, 11 Dec). The chain's new line runs through the centres of the braided sections
   (the thalweg elsewhere), smoothed over ``braid_smooth_m``, and is cut back into the chain's lines; a line goes to
   it where at least half of its sections are braided.
 - **Braids absorbed:** the braids are not mapped (Matt, 10 Dec): any other line, of any class, with at least
@@ -60,7 +62,7 @@ DEFAULTS = dict(centreline=True, cl_classes=("river", "stream", "drain"), cl_ste
                 braid_active_m=1.0, braid_barrier_m=2.5, braid_gap_m=50.0, braid_min_width_m=50.0, braid_threads=2,
                 braid_thread_m=0.3, braid_share=0.5, braid_bed_window_m=150.0, braid_smooth_m=100.0,
                 braid_axis_m=300.0, braid_window_m=500.0, braid_passes=2, braid_min_chain_m=300.0,
-                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0)
+                braid_absorb_share=0.9, braid_absorb_buffer_m=5.0, braid_join_m=150.0, braid_min_slope=0.001)
 METHODS = ("braidplain centre", "channel centre", "unchanged")
 
 
@@ -296,11 +298,29 @@ def _braided_chain(lines, chain, sample, P):
             L[k], R[k], th[k] = braid_extent(z[k], zb[k], P)
         bounded = fin & (L > 0) & (R < len(o) - 1)       # an extent running to a section's end: oblique or open
         wid = (R - L).astype(float)
-        ok = bounded & (wid >= P["braid_min_width_m"]) & (th >= P["braid_threads"])
-        cs_ok = np.r_[0, np.cumsum(ok)]
-        cs_fin = np.r_[0, np.cumsum(fin)]
         k = np.arange(len(t))
         a_, b_ = np.maximum(k - hw, 0), np.minimum(k + hw + 1, len(t))
+        # the bed's fall over the window: a braided river is a steep gravel bed; a lowland river in a flat floodplain
+        # with ponds (the lower Avon, 11 Dec) has two "threads" in a wide extent but no fall
+        # (the bed of each section: its lowest point within its extent; the thalweg's bed is flat where it crosses
+        # the bed, so is not used here)
+        zs = np.full(len(t), np.nan)
+        for k_ in np.flatnonzero(fin):
+            with np.errstate(all="ignore"):
+                zs[k_] = np.nanmin(z[k_, L[k_]:R[k_] + 1]) if np.isfinite(z[k_, L[k_]:R[k_] + 1]).any() else np.nan
+        okz = np.isfinite(zs)
+        w_ = okz.astype(float)
+        zi = np.where(okz, zs, 0.0)
+        cs = lambda v: np.r_[0.0, np.cumsum(v)]                   # least-squares slope of the bed over the window
+        n_, st, sz, stz, stt = cs(w_)[b_] - cs(w_)[a_], cs(t * w_), cs(zi), cs(t * zi), cs(t * t * w_)
+        n_ = np.maximum(n_, 1.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            num = (stz[b_] - stz[a_]) - (st[b_] - st[a_]) * (sz[b_] - sz[a_]) / n_
+            den = (stt[b_] - stt[a_]) - (st[b_] - st[a_]) ** 2 / n_
+            fall = np.abs(np.where(den > 0, num / den, 0.0))
+        ok = bounded & (wid >= P["braid_min_width_m"]) & (th >= P["braid_threads"]) & (fall >= P["braid_min_slope"])
+        cs_ok = np.r_[0, np.cumsum(ok)]
+        cs_fin = np.r_[0, np.cumsum(fin)]
         nf = cs_fin[b_] - cs_fin[a_]
         with np.errstate(invalid="ignore", divide="ignore"):
             braid = fin & ((cs_ok[b_] - cs_ok[a_]) / nf >= P["braid_share"])

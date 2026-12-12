@@ -107,6 +107,15 @@ def test_a_single_river_on_a_wide_floodplain_is_not_braided():
     assert np.abs(np.array(new[0].coords)[:, 1]).max() < 1.0
 
 
+def test_a_wide_bed_with_threads_but_no_fall_is_not_braided():
+    """The lower Avon (11 Dec): a flat floodplain with ponds passes the width and thread tests, but has no fall."""
+    g = L([(0, -150), (2000, -150)])
+    flat = lambda x, y: _braided(x, y) + 0.002 * x
+    new, att, ext, rep = CL.centrelines([g], ["river"], [10.0], [np.nan], _sampler(flat), {})
+    assert not att["braided"][0] and att["centreline"][0] != "braidplain centre"
+    assert np.abs(np.array(new[0].coords)[:, 1] + 150).max() < 10.0     # stays on its own channel
+
+
 def test_flow_paths_and_channels_too_narrow_stay():
     g = L([(0, 2.5), (200, 2.5)])
     new, att, _, _ = CL.centrelines([g], ["flow path"], [np.nan], [np.nan], _sampler(_trapezoid), {})

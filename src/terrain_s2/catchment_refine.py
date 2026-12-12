@@ -11,7 +11,9 @@ channels below MHWS. Here:
    mouth (``choose_outlet``), snapped to the routed flow: the cell with the largest upstream area within
    ``exit_snap_m``, inside the polygon where possible (``snap_exit``).
 3. **Downstream to below spring high water, along the channel only**: the reference level is the median height of the
-   MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows); the path goes down the
+   MfE boundary within ``ref_radius_m`` of the exit (about MHWS, the line the boundary follows), or, where the boundary
+   there has no DEM (it crosses an estuary's water: the Avon, 11 Dec; Matt's choice), the median of the LiDAR within
+   ``ref_radius_m`` of the exit (``ref_source``); the path goes down the
    routed flow from the exit until the ground around it (the median within ``flank_m``) is ``extend_drop_m`` below that
    level, or it reaches open water (a flat surface, within ``flat_m``, below the reference level: hydro-flattened water,
    where the routed path only wanders), or another channel joins it whose own catchment is more than ``join_jump`` of
@@ -162,9 +164,17 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
     er, ec = np.nonzero(edge & valid)
     ex, ey = T.c + (ec + 0.5) * res, T.f - (er + 0.5) * res
     near = np.hypot(ex - rec["exit_x"], ey - rec["exit_y"]) <= P["ref_radius_m"]
-    if not near.any():
-        return None, None, dict(rec, reason="no DEM on the boundary near the exit"), None
-    z_ref = float(np.median(z[er[near], ec[near]]))
+    if near.any():
+        z_ref = float(np.median(z[er[near], ec[near]]))
+        rec["ref_source"] = "boundary"
+    else:                                         # the boundary there is over water (an estuary: the Avon, 11 Dec)
+        vr, vc = np.nonzero(valid)
+        vx, vy = T.c + (vc + 0.5) * res, T.f - (vr + 0.5) * res
+        around = np.hypot(vx - rec["exit_x"], vy - rec["exit_y"]) <= P["ref_radius_m"]
+        if not around.any():
+            return None, None, dict(rec, reason="no DEM near the exit"), None
+        z_ref = float(np.median(z0[vr[around], vc[around]]))
+        rec["ref_source"] = "around the exit"
     target = z_ref - P["extend_drop_m"]
     rec.update(z_ref=round(z_ref, 2), z_target=round(target, 2))
     path =trace_down(flw.idxs_ds, r0 * shape[1] + c0, int(np.ceil(P["extend_max_m"] / res)) + 1)

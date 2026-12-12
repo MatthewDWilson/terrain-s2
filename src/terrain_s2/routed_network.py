@@ -8,7 +8,8 @@ detected channels decide where it runs and how far up it goes:
    the 1 m surface by ``burn_max_m`` x their evidence (physics channels 1; the U-Net's by their mean probability;
    joins 0.5), each probable crossing candidate (``p_structure`` at least ``carve_p``; recorded structures count as
    certain) cuts its cutline (``cutlines``: rebuilt across the road for a point candidate) down to the lower of the beds
-   at its two ends (a culvert passes the flow at bed level whatever the embankment's height; the
+   at its two ends (a point candidate's cut is square to the nearest road, rail line, track, OSM way or LINZ
+   embankment: ``cut_ways``, 11 Dec; a culvert passes the flow at bed level whatever the embankment's height; the
    probability decides whether, not how deep: a depth in proportion to it left a ridge under SH12's high embankment,
    and the network crossed the road 107 m away, 23 Nov), and each 5 m cell takes the lowest
    1 m cell in it (channels survive the coarsening, banks and noise do not). OSM tidal flats and coastal water inside
@@ -55,7 +56,9 @@ detected channels decide where it runs and how far up it goes:
    stage B reaches' class), then made consistent downstream: nothing below a stream is a drain, nothing below a river
    less than a river. With the class model (``class_model``; step 3, Matt 9-10 Dec: ``ml.channel_class``), the stage
    B reaches' class is the model's (``stream`` or ``drain`` past its precision thresholds, else undecided) and a
-   channel without a class vote is ``flow path`` (``class_default``), not ``stream``. Joined drains stay drains.
+   channel without a class vote is ``flow path`` (``class_default``), not ``stream``. Joined drains stay drains. A
+   flow path along which a mapped channel runs for half its length or more (``osm_share``, ``council_share``) takes
+   that channel's class (``mapped_class_along``, ``class_source`` "osm along"; the Avon in town, 11 Dec).
 8. **Crossings** wherever the network meets a road, each with the nearest crossing candidate (its ``p_structure``,
    tier and distance) or none (``needs_structure``: the network passes a road no candidate explains).
 9. **The channel product** (``channel_product``, 8 Dec 2026; design §6.3): the lines (``channels`` and ``mapped``)
@@ -170,7 +173,7 @@ def grid_for(geom, res):
 def cutlines(crossings, roads, P):
     """[(line, p)] for the probable candidates (``p_structure`` at least ``carve_p``): the candidate's own line when it
     has one; otherwise rebuilt across the road, since stage C keeps candidates as points (their crest) with the gap's
-    length (``gap_m``): perpendicular to the nearest road within ``cut_road_m``, ``gap_m / 2 + cut_margin_m`` either
+    length (``gap_m``): perpendicular to the nearest road (or way or embankment: ``cut_ways``) within ``cut_road_m``, ``gap_m / 2 + cut_margin_m`` either
     side (at most ``cut_half_max_m``; 15 m + the margin when the gap is unknown). A point with no road near is left (no
     embankment to cut). On real runs no candidate had a line, so stage A had carved none (SH12's main culvert, 24
     Nov)."""
@@ -205,6 +208,43 @@ def cutlines(crossings, roads, P):
         half = float(min(half, P["cut_half_max_m"]))
         out.append((LineString([(g.x - nx * half, g.y - ny * half), (g.x + nx * half, g.y + ny * half)]), float(ps[i])))
     return out
+
+
+CUT_WAY_LAYERS = ("rail", "tracks", "osm_roads", "embankments")
+
+
+def cut_ways(roads, tiles, bundles, cores):
+    """The lines a point candidate's cut is built across (``cutlines``): the roads, and the rail, tracks, OSM ways
+    and LINZ embankments in each tile's ``context.gpkg`` (``CUT_WAY_LAYERS``) within its core. Beside the Ōtaki
+    (11 Dec) three probable candidates (p_structure 0.66-0.89) passed a LINZ embankment with a farm track on it, 390 m
+    from a road: none was cut, and the land behind it fell outside the catchment."""
+    import geopandas as gpd
+    import pandas as pd
+    import pyogrio
+    parts = [roads[["geometry"]]] if roads is not None and len(roads) else []
+    for t in tiles:
+        f = Path(bundles) / t / "context.gpkg"
+        if not f.exists() or t not in cores:
+            continue
+        names = {n for n, _ in pyogrio.list_layers(f)}
+        for lay in CUT_WAY_LAYERS:
+            if lay not in names:
+                continue
+            try:
+                g = gpd.read_file(f, layer=lay)
+            except Exception:
+                continue
+            if not len(g) or g.crs is None:
+                continue
+            g = g.to_crs(2193)
+            g = g[g.geometry.notna() & g.intersects(cores[t])]
+            geo = [x.boundary if x.geom_type in ("Polygon", "MultiPolygon") else x for x in g.geometry]
+            geo = [x for x in geo if not x.is_empty and "LineString" in x.geom_type]
+            if geo:
+                parts.append(gpd.GeoDataFrame(geometry=geo, crs=2193).explode(index_parts=False))
+    if not parts:
+        return roads
+    return gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), geometry="geometry", crs=2193)
 
 
 def coarse_dem(tiles, cores, bundles, reaches, evidence, crossings, T5, shape5, P, roads=None):
@@ -759,6 +799,29 @@ def join_path(start_xy, z_start, targets, prob_files, dem_files, roads, crossing
 
 # ---------------------------------------------------------------- classes and crossings
 
+def mapped_class_along(N, shares, mapped):
+    """Columns ``class_v2``, ``class_source``, ``channel_source``, ``channel`` with each flow path along which a mapped
+    channel runs (half its length or more; ``shares`` from ``channel_matching.source_shares``) given that channel's
+    class, OSM before council. The routed line had strayed more than ``evid_dist_m`` from the OSM Avon in town, so its
+    pieces had no evidence and became flow paths, while matching found the river along them (11 Dec)."""
+    cls = N.class_v2.to_numpy(object).copy()
+    csrc = N.class_source.to_numpy(object).copy() if "class_source" in N else np.full(len(N), None, object)
+    chs = N.channel_source.to_numpy(object).copy()
+    ch = N["channel"].to_numpy(object).copy() if "channel" in N else np.full(len(N), None, object)
+    fp = cls == "flow path"
+    for k in ("council", "osm"):                                       # OSM last: it wins
+        if k not in shares or mapped.get(k) is None or not len(mapped[k]) or "mapped_class" not in mapped[k]:
+            continue
+        share, best = shares[k]
+        mc = mapped[k]["mapped_class"].to_numpy(object)
+        up = np.flatnonzero(fp & (np.asarray(share) >= 0.5) & (np.asarray(best) >= 0))
+        cls[up] = mc[np.asarray(best)[up]]
+        csrc[up] = f"{k} along"
+        chs[up] = np.where(chs[up] == "flow path", "routed", chs[up])
+        ch[up] = True
+    return dict(class_v2=cls, class_source=csrc, channel_source=chs, channel=ch)
+
+
 def classes(S, reaches, osm_areas, ml_cls_src, P, propagate=True):
     """Class per segment from its evidence (OSM river areas or tags, the U-Net's class, the stage B class nearby,
     a very large upstream area), then made consistent downstream (``RANK``)."""
@@ -1222,6 +1285,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
             areas += [x for x in a[a.water_kind == "river_area"].geometry if x is not None]
         sea += [x.buffer(1.0) for x in g["coastline"].geometry if x is not None]
     osm_areas = gpd.GeoDataFrame(geometry=areas, crs=2193)
+    ways = cut_ways(roads, tiles, bundles, cores)                   # the cuts' orientation: roads, rail, tracks, banks
     W = gpd.GeoDataFrame(pd.concat(wlines, ignore_index=True), geometry="geometry", crs=2193) if wlines else None
     CL = gpd.GeoDataFrame(pd.concat(council, ignore_index=True), geometry="geometry", crs=2193) if council else None
     # 1. the mapped lines, redrawn on the LiDAR (towards detected channels and the bed)
@@ -1251,7 +1315,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         refined = catchment
     elif P.get("refine_catchment"):
         from .catchment_refine import refine as refine_catchment
-        poly, oxy_r, rrec, path_line = refine_catchment(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P,
+        poly, oxy_r, rrec, path_line = refine_catchment(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, ways, P,
                                               log=log)
         cand_poly = rrec.pop("_polygon", None)
         catch_rec = dict(rrec, source="lidar" if poly is not None else "mfe")
@@ -1263,7 +1327,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         else:
             log(f"catchment: MfE's polygon ({rrec.get('reason')})")
     T5, shape5 = grid_for(catchment, P["res_m"])
-    z5 = coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T5, shape5, P, roads=roads)
+    z5 = coarse_dem(tiles, cores, bundles, E, ev_burn, cross, T5, shape5, P, roads=ways)
     cmask = rasterize([(catchment, 1)], out_shape=shape5, transform=T5, fill=0) > 0
     sea_mask = rasterize([(g, 1) for g in sea], out_shape=shape5, transform=T5, fill=0, all_touched=True) > 0 if sea \
         else np.zeros(shape5, bool)
@@ -1478,6 +1542,11 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         for k, (share, _) in sh.items():
             N[f"{k}_share"] = np.round(share, 3)
         N["mapped_by"] = ["+".join(k for k in ("osm", "council") if sh[k][0][i] >= 0.5) for i in range(len(N))]
+        fp = (N.class_v2 == "flow path").to_numpy()
+        for c_, v_ in mapped_class_along(N, sh, {k: srcs[k] for k in ("osm", "council")}).items():
+            N[c_] = v_
+        match_rep["flow_paths_to_mapped_class_km"] = round(float(N.length[fp & (N.class_v2 != "flow path").to_numpy()]
+                                                                 .sum()) / 1000, 3)
         if "name" not in N:
             N["name"] = None
         best = sh["osm"][1]

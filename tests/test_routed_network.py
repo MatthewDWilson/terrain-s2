@@ -226,6 +226,24 @@ def test_flow_paths_heads_and_mapped_lines(tmp_path):
     assert union_all(N.geometry.to_numpy()).distance(L([(1300, 880), (1300, 780)])) < 6     # the OSM drain is there
 
 
+def test_a_flow_path_along_a_mapped_channel_takes_its_class():
+    """The Avon in town (11 Dec): routed pieces with no evidence within evid_dist_m, but with the OSM river along them
+    (matching), are the river, not flow paths; OSM wins over council; a flow path with no mapped line stays."""
+    import pandas as pd
+    N = pd.DataFrame(dict(class_v2=["flow path", "flow path", "flow path", "stream"],
+                          class_source=["no class evidence"] * 3 + ["osm"],
+                          channel_source=["flow path", "flow path", "flow path", "routed"],
+                          channel=[False, False, False, True]))
+    osm = pd.DataFrame(dict(mapped_class=["river"]))
+    council = pd.DataFrame(dict(mapped_class=["drain"]))
+    sh = dict(osm=(np.array([0.83, 0.0, 0.2, 1.0]), np.array([0, -1, 0, 0])),
+              council=(np.array([0.9, 0.7, 0.0, 0.0]), np.array([0, 0, -1, -1])))
+    out = RN.mapped_class_along(N, sh, dict(osm=osm, council=council))
+    assert list(out["class_v2"]) == ["river", "drain", "flow path", "stream"]
+    assert list(out["class_source"][:2]) == ["osm along", "council along"]
+    assert list(out["channel_source"]) == ["routed", "routed", "flow path", "routed"] and out["channel"][0] is True
+
+
 def test_catchment_id_field_ignores_case(tmp_path):
     from terrain_s2 import catchments
     f = tmp_path / "c.gpkg"
@@ -334,6 +352,29 @@ def test_cutlines_rebuilt_across_the_road():
     assert cuts[1][0].length == pytest.approx(50.0) and cuts[2][1] == 1.0   # unknown gap: 15 m + 10; recorded: certain
     line = gpd.GeoDataFrame(dict(p_structure=[0.8]), geometry=[L([(0, 10), (10, 0)])], crs=2193)
     assert RN.cutlines(line, None, RN.DEFAULTS)[0][0].equals(line.geometry.iloc[0])
+
+
+def test_cuts_across_tracks_and_embankments(tmp_path):
+    """Beside the Ōtaki (11 Dec): a probable culvert through an embankment with a farm track on it, no road near. The
+    tile's tracks and LINZ embankments orient its cut; a candidate near nothing still gets none."""
+    from shapely.geometry import Point
+    b = tmp_path / "tiles" / "T1"
+    b.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(source=["linz_tracks"]), geometry=[L([(0, 100), (200, 100)])], crs=2193).to_file(
+        b / "context.gpkg", layer="tracks", driver="GPKG")
+    gpd.GeoDataFrame(dict(source=["linz_embankments"]), geometry=[L([(0, 300), (200, 300)]).buffer(3)],
+                     crs=2193).to_file(b / "context.gpkg", layer="embankments", driver="GPKG")
+    cores = dict(T1=box(0, 0, 1000, 1000))
+    roads = gpd.GeoDataFrame(geometry=[L([(900, 0), (900, 1000)])], crs=2193)
+    ways = RN.cut_ways(roads, ["T1"], tmp_path / "tiles", cores)
+    assert len(ways) == 3
+    cr = gpd.GeoDataFrame(dict(p_structure=[0.89, 0.8, 0.9], gap_m=[14.0, 10.0, 10.0]),
+                          geometry=[Point(100, 104), Point(50, 301), Point(500, 500)], crs=2193)
+    assert len(RN.cutlines(cr, roads, RN.DEFAULTS)) == 0                 # roads alone: no cut
+    cuts = RN.cutlines(cr, ways, RN.DEFAULTS)
+    assert len(cuts) == 2
+    (x0, y0), (x1, y1) = cuts[0][0].coords
+    assert abs(x1 - x0) < 1e-6 and abs(y1 - y0) == pytest.approx(34.0)  # square to the track, 14 / 2 + 10 either side
 
 
 def _tile_z(root, name, x0, zfun, reaches, waterways=None, coast=None, roads=None):
@@ -453,6 +494,30 @@ def test_stage_a_v4_with_holes_in_the_dem(tmp_path):
     assert c["source"] == "lidar" and c["iou"] > 0.7 and c["holes_filled"] >= 1, c
     names = {n for n, _ in __import__("pyogrio").list_layers(cd / "network_a.gpkg")}
     assert "catchment_lidar" in names                     # the LiDAR catchment, kept or not, for checking
+
+
+def test_stage_a_v4_exit_into_an_estuary_without_returns(tmp_path):
+    """Like the Avon (11 Dec): MfE's boundary at the exit lies over estuary water the LiDAR has no returns from (open
+    to the sea, so not filled). The reference level comes from the LiDAR around the exit instead (Matt's choice)."""
+    def zfun(X, Y):
+        return np.where((X > 1785) & (np.abs(Y - 500) <= 130), np.nan, _estuary_z(X, Y))
+    main = gpd.GeoDataFrame(dict(waterway=["river"], name=["R"]), geometry=[L([(50, 500), (2150, 500)])], crs=2193)
+    t1 = [_reach(L([(50, 500), (1000, 500)]))]
+    t2 = [_reach(L([(1000, 500), (1780, 500)]))]
+    for name, x0, r in (("T1", 0, t1), ("T2", 1000, t2), ("T3", 2000, [])):
+        _tile_z(tmp_path, name, x0, zfun, r, waterways=main)
+    cd = tmp_path / "catchments" / "avon"
+    cd.mkdir(parents=True)
+    gpd.GeoDataFrame(dict(catchment_id=["c"]), geometry=[box(0, 0, 1800, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="catchment", driver="GPKG")
+    gpd.GeoDataFrame(dict(tile_id=["T1", "T2", "T3"]), geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000),
+                                                                  box(2000, 0, 3000, 1000)], crs=2193).to_file(
+        cd / "catchment.gpkg", layer="tiles", driver="GPKG")
+    s = RN.run_catchment(cd, tmp_path / "runs", tmp_path / "tiles", params=dict(overlap_m=1000.0),
+                         log=lambda m: None)
+    c = s["catchment_area"]
+    assert c.get("ref_source") == "around the exit", c
+    assert "no DEM on the boundary" not in str(c.get("reason"))
 
 
 def test_stage_a_v4_onto_flat_water(tmp_path):
