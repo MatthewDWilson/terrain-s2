@@ -4,7 +4,7 @@ The LiDAR's braidplain (``centrelines``: the active bed between barriers on cros
 too narrow in places (the Waitaha's east bank: bare gravel 130 m beyond its edge, and tributaries that reached the
 plain there jumped up to 500 m to the centreline). The plain is clear in the imagery: bare gravel and water, with
 patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` over the braided centrelines (within
-``bp_max_dist_m``):
+``bp_max_dist_m``, flat at their ends: the plain stops where the braided reach does):
 
 1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
    the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
@@ -202,7 +202,11 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     if not P["braidplain"] or not centres:
         return lidar_plain, dict(rec, source="lidar" if lidar_plain is not None else "none")
     res = P["bp_res_m"]
-    whole = unary_union(centres).buffer(P["bp_max_dist_m"])
+    # flat ends: the plain stops where the braided reach does (the Waitaha's bare bed runs on to the mouth below the
+    # bridge, where the braided centreline ends; lines there were absorbed and jumped 1.4 km to its end)
+    from shapely.ops import linemerge
+    m_ = unary_union(centres)
+    whole = (linemerge(m_) if m_.geom_type == "MultiLineString" else m_).buffer(P["bp_max_dist_m"], cap_style="flat")
     B = [Path(bundles) / t for t in tiles]
     polys, cell = [], res * res / 1e4
     tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0)
