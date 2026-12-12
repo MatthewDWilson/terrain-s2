@@ -4,7 +4,7 @@ The LiDAR's braidplain (``centrelines``: the active bed between barriers on cros
 too narrow in places (the Waitaha's east bank: bare gravel 130 m beyond its edge, and tributaries that reached the
 plain there jumped up to 500 m to the centreline). The plain is clear in the imagery: bare gravel and water, with
 patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` over the braided centrelines (within
-``bp_max_dist_m``, flat at their ends: the plain stops where the braided reach does):
+``bp_max_dist_m``; ``centrelines`` uses only the part beside them, ``braided_reach``):
 
 1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
    the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
@@ -188,6 +188,21 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
     return plain, core
 
 
+def braided_reach(plain, centres, P):
+    """The part of the braidplain ``plain`` beside the braided centrelines ``centres``: within ``bp_max_dist_m`` of
+    them, flat at their ends. Lines are absorbed into the plain and joined to the centrelines only here (Waitaha: the
+    bare bed runs on below the bridge to the mouth, and between braided reaches, where no braided centreline is; lines
+    there were absorbed and jumped up to 1.4 km to a centreline's end)."""
+    from shapely.ops import linemerge, unary_union
+    P = dict(DEFAULTS, **P)
+    centres = [g for g in centres if g is not None and not g.is_empty]
+    if plain is None or plain.is_empty or not centres:
+        return plain
+    m = unary_union(centres)
+    m = linemerge(m) if m.geom_type == "MultiLineString" else m
+    return plain.intersection(m.buffer(P["bp_max_dist_m"], cap_style="flat"))
+
+
 def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     """(polygon or None, record): the braidplain around the braided centrelines ``centres`` (see the module
     docstring); ``lidar_plain`` the LiDAR's (a polygon or None); the tiles' ``imagery.tif``, ``dem.tif`` and
@@ -202,11 +217,7 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     if not P["braidplain"] or not centres:
         return lidar_plain, dict(rec, source="lidar" if lidar_plain is not None else "none")
     res = P["bp_res_m"]
-    # flat ends: the plain stops where the braided reach does (the Waitaha's bare bed runs on to the mouth below the
-    # bridge, where the braided centreline ends; lines there were absorbed and jumped 1.4 km to its end)
-    from shapely.ops import linemerge
-    m_ = unary_union(centres)
-    whole = (linemerge(m_) if m_.geom_type == "MultiLineString" else m_).buffer(P["bp_max_dist_m"], cap_style="flat")
+    whole = unary_union(centres).buffer(P["bp_max_dist_m"])
     B = [Path(bundles) / t for t in tiles]
     polys, cell = [], res * res / 1e4
     tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0)

@@ -1674,6 +1674,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
                                        channel_source="braid connection", centreline="braid connection",
                                        braided=False, braid_route=False,
                                        reach_id=np.arange(len(conns)) + int(N.reach_id.max()) + 1,
+                                       connection_flow=[c.get("flow", "into the plain") for c in conns],
                                        connection_turn_deg=[c["turn"] for c in conns],
                                        connection_join_deg=[c["join"] for c in conns]),
                                   geometry=[c["geometry"] for c in conns], crs=2193)

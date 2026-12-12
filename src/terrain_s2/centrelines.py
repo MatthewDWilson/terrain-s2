@@ -447,8 +447,10 @@ def centrelines(geoms, cls, widths, upa, sample, P, plain_fn=None):
         bp, bp_rec = plain_fn([new[i] for i in np.flatnonzero(moved & att["braided"])], plain)
         rep["braidplain"] = bp_rec
         if bp is not None and bp_rec.get("source") == "imagery":
-            rep["_braidplain"] = bp
-            plain = bp.buffer(P["braid_absorb_buffer_m"])
+            from .braidplain import braided_reach
+            rep["_braidplain"] = bp                      # the product: the whole plain
+            bp = braided_reach(bp, [new[i] for i in np.flatnonzero(moved & att["braided"])], P)
+            plain = bp.buffer(P["braid_absorb_buffer_m"])   # absorbed and joined only beside a braided centreline
         else:
             bp = None
     # braids: any other line (of any class) mostly inside a braidplain
@@ -574,8 +576,11 @@ def _connections(lines, new, gone, braided, plain, P):
     off it: not across a bush island or a bank), and turns no more than ``bc_max_turn_deg`` unless no point allows
     that (then the cheapest on the plain). Lines whose end continues a braided line (the river itself) are left
     to ``_reconnect``. The line's end counts as reaching the plain where it lies in it, or within ``bc_near_m`` of it on
-    an absorbed braid or the river's old line. Cuts ``new`` in place; returns (connections [dict(geometry, line, turn,
-    join)], the ends {(line, 1)} connected)."""
+    an absorbed braid or the river's old line. A line flowing out of the plain (its start on an absorbed braid there,
+    where its starts had jumped across the plain to the centreline) keeps its own course and is joined from a
+    centreline point upstream by the same rules, mirrored. An end that meets another kept line is connected through
+    it, and is left. Cuts ``new`` in place; returns
+    (connections [dict(geometry, line, flow, turn, join)], the ends {(line, end)} connected: 1 in, 0 out)."""
     from shapely import STRtree
     from shapely.geometry import LineString, Point
     from shapely.ops import substring
@@ -599,63 +604,71 @@ def _connections(lines, new, gone, braided, plain, P):
     etree = STRtree(ends_b)
     gl = [lines[i] for i in range(n) if (gone[i] or braided[i]) and isinstance(lines[i], LineString)]
     gtree = STRtree(gl) if gl else None
+    kl = [i for i in range(n) if not gone[i] and not braided[i] and isinstance(lines[i], LineString)]
+    ktree = STRtree([lines[i] for i in kl]) if kl else None
     conns, done = [], set()
+    free = P["bc_free_deg"]
     for i in range(n):
-        g, g0 = new[i], lines[i]
-        if gone[i] or braided[i] or not isinstance(g, LineString) or not isinstance(g0, LineString) or g.length < 1.0:
+        if gone[i] or braided[i] or not isinstance(new[i], LineString) or not isinstance(lines[i], LineString):
             continue
-        pend, rend = Point(g.coords[-1]), Point(g0.coords[-1])
-        if len(etree.query(rend, predicate="dwithin", distance=tol)) or \
-                len(etree.query(pend, predicate="dwithin", distance=tol)):
-            continue                                      # the river itself, going on
-        inside = plain.contains(pend)
-        on_old = gtree is not None and len(gtree.query(rend, predicate="dwithin", distance=tol)) > 0
-        if not (inside or (on_old and plain.distance(pend) <= P["bc_near_m"])):
-            continue
-        entry = pend
-        if inside:
-            x = g.intersection(plain)
-            last = [q for q in getattr(x, "geoms", [x]) if q.geom_type == "LineString"
-                    and Point(q.coords[-1]).distance(pend) < 1e-6]
-            s = g.project(Point(last[0].coords[0])) if last else 0.0
-            if s >= 1.0:                                  # cut where it last enters the plain
-                new[i] = substring(g, 0.0, s)
-                entry = Point(new[i].coords[-1])
-        h = new[i]
-        a = h.interpolate(max(h.length - P["bc_heading_m"], 0.0))
-        hin = np.array([entry.x - a.x, entry.y - a.y])
-        hin = hin / np.hypot(*hin) if np.hypot(*hin) > 0 else None
-        dv = st[:, :2] - np.array([entry.x, entry.y])
-        d = np.hypot(dv[:, 0], dv[:, 1])
-        if d.min() < 2.0:
-            new[i] = g                                    # on the centreline already: as before
-            continue
-        u = dv / np.maximum(d, 1e-9)[:, None]
-        join = np.degrees(np.arccos(np.clip((u * st[:, 2:]).sum(axis=1), -1, 1)))
-        turn = np.degrees(np.arccos(np.clip(u @ hin, -1, 1))) if hin is not None else np.zeros(len(d))
-        free = P["bc_free_deg"]
-        cost = d + P["bc_turn_m"] * np.clip((turn - free) / (180.0 - free), 0, 1) \
-            + P["bc_join_m"] * np.clip((join - free) / (P["bc_max_join_deg"] - free), 0, 1)
-        cost[(d > P["bc_max_m"]) | (join > P["bc_max_join_deg"])] = np.inf
-        k = None
-        for cap in (P["bc_max_turn_deg"], 180.0):         # no corner if any point allows; else the least one
-            for k_ in np.argsort(cost)[:P["bc_tries"]]:
-                if not np.isfinite(cost[k_]):
-                    break
-                if turn[k_] > cap:
-                    continue
-                seg = LineString([(entry.x, entry.y), tuple(st[k_, :2])])
-                if seg.difference(plain).length <= P["bc_outside_m"]:   # across the plain, not islands or banks
-                    k = int(k_)
-                    break
-            if k is not None:
+        for e in (1, 0):            # 1: flowing into the plain; 0: out of it (the same, mirrored: reversed lines)
+            g, g0 = (new[i], lines[i]) if e == 1 else (new[i].reverse(), lines[i].reverse())
+            if g.length < 1.0:
                 break
-        if k is None:
-            new[i] = g
-            continue
-        conns.append(dict(geometry=LineString([(entry.x, entry.y), tuple(st[k, :2])]), line=int(i),
-                          turn=round(float(turn[k]), 1), join=round(float(join[k]), 1)))
-        done.add((int(i), 1))
+            pend, rend = Point(g.coords[-1]), Point(g0.coords[-1])
+            if len(etree.query(rend, predicate="dwithin", distance=tol)) or \
+                    len(etree.query(pend, predicate="dwithin", distance=tol)):
+                continue                                  # the river itself, going on
+            if ktree is not None and any(kl[int(j)] != i for j in ktree.query(rend, predicate="dwithin", distance=tol)):
+                continue                                  # meets a kept line there: connected through it
+            inside = plain.contains(pend)
+            on_old = gtree is not None and len(gtree.query(rend, predicate="dwithin", distance=tol)) > 0
+            if not ((inside and (e == 1 or on_old)) or (on_old and plain.distance(pend) <= P["bc_near_m"])):
+                continue                                  # (a line starting in the plain on no braid: a source)
+            entry, h = pend, g
+            if inside and e == 1:                         # flowing out: its own course kept, joined where it starts
+                x = g.intersection(plain)
+                last = [q for q in getattr(x, "geoms", [x]) if q.geom_type == "LineString"
+                        and Point(q.coords[-1]).distance(pend) < 1e-6]
+                s = g.project(Point(last[0].coords[0])) if last else 0.0
+                if s >= 1.0:                              # cut where it last enters the plain
+                    h = substring(g, 0.0, s)
+                    entry = Point(h.coords[-1])
+            a = h.interpolate(max(h.length - P["bc_heading_m"], 0.0))
+            hin = np.array([entry.x - a.x, entry.y - a.y])
+            hin = hin / np.hypot(*hin) if np.hypot(*hin) > 0 else None
+            dv = st[:, :2] - np.array([entry.x, entry.y])
+            d = np.hypot(dv[:, 0], dv[:, 1])
+            if d.min() < 2.0:
+                continue                                  # on the centreline already: as before
+            u = dv / np.maximum(d, 1e-9)[:, None]
+            sd = st[:, 2:] if e == 1 else -st[:, 2:]      # leaving: from upstream of where it leaves
+            join = np.degrees(np.arccos(np.clip((u * sd).sum(axis=1), -1, 1)))
+            turn = np.degrees(np.arccos(np.clip(u @ hin, -1, 1))) if hin is not None else np.zeros(len(d))
+            cost = d + P["bc_turn_m"] * np.clip((turn - free) / (180.0 - free), 0, 1) \
+                + P["bc_join_m"] * np.clip((join - free) / (P["bc_max_join_deg"] - free), 0, 1)
+            cost[(d > P["bc_max_m"]) | (join > P["bc_max_join_deg"])] = np.inf
+            k = None
+            for cap in (P["bc_max_turn_deg"], 180.0):     # no corner if any point allows; else the least one
+                for k_ in np.argsort(cost)[:P["bc_tries"]]:
+                    if not np.isfinite(cost[k_]):
+                        break
+                    if turn[k_] > cap:
+                        continue
+                    seg = LineString([(entry.x, entry.y), tuple(st[k_, :2])])
+                    if seg.difference(plain).length <= P["bc_outside_m"]:   # across the plain, not islands
+                        k = int(k_)
+                        break
+                if k is not None:
+                    break
+            if k is None:
+                continue
+            new[i] = h if e == 1 else h.reverse()
+            seg = [(entry.x, entry.y), tuple(st[k, :2])]
+            conns.append(dict(geometry=LineString(seg if e == 1 else seg[::-1]), line=int(i),
+                              flow="into the plain" if e == 1 else "out of the plain",
+                              turn=round(float(turn[k]), 1), join=round(float(join[k]), 1)))
+            done.add((int(i), e))
     return conns, done
 
 

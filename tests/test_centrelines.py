@@ -211,6 +211,28 @@ def test_a_line_entering_the_braidplain_gets_a_braid_connection():
     assert conns[0]["turn"] < 45 and conns[0]["join"] < 75
 
 
+def test_a_line_leaving_the_braidplain_gets_a_braid_connection_from_upstream():
+    """A side channel flowing out of the plain from an absorbed braid (Waitaha: their starts jumped across the plain to
+    the centreline) keeps its course and is joined from a centreline point upstream, flowing out; a channel head in
+    the plain (on no braid) is left as a source."""
+    from shapely.geometry import box
+    river, centre = L([(0, 0), (1000, 0)]), L([(0, 0), (1000, 0)])
+    braid = L([(450, 60), (600, 150)])                                   # absorbed
+    out = L([(600, 150), (600, 600)])                                    # from the braid, leaves north
+    head = L([(800, 150), (800, 600)])                                   # a source in the plain
+    up = L([(-300, 0), (0, 0)])
+    plain = box(0, -200, 1000, 200)
+    lines, new = [river, out, up, braid, head], [centre, out, up, braid, head]
+    gone = np.array([False, False, False, True, False])
+    conns, done = CL._connections(lines, new, gone, np.array([True, False, False, False, False]), plain,
+                                  dict(CL.DEFAULTS))
+    assert len(conns) == 1 and done == {(1, 0)} and conns[0]["flow"] == "out of the plain"
+    assert new[1] == out                                                    # its own course kept
+    c = conns[0]["geometry"]
+    assert abs(c.coords[0][1]) < 1e-6 and 400 <= c.coords[0][0] <= 600 and c.coords[-1] == (600, 150)
+    assert conns[0]["turn"] < 60 and conns[0]["join"] < 75
+
+
 def test_a_braid_connection_goes_round_a_bush_island():
     """Waitaha (13 Dec): connections crossed a bush island in the plain; one must stay on the plain."""
     from shapely.geometry import box
