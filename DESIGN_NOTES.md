@@ -3326,6 +3326,36 @@ west (1898400-1905952, before too), 6.3 km² inland at (1906064, 5800374) (befor
 Wharere and Pongakawa canals (1906464-1908980), the drains that ran east before. In a pumped, gated lowland the
 LiDAR cannot settle which way these drains run: for Matt.
 
+### Braids kept as routes: no straight jumps to the braidplain centreline (13 Dec)
+
+Matt (13 Dec, `waitaha_1580_r` fids 15530, 15539, 15546, 15512, 15515): channels jump in a straight line to the
+river, "like the network is being forced to link up"; "a channel should never jump in a straight line to another
+feature - there needs to be evidence along that track". The five run 540-690 m to one point of the Waitaha's
+braidplain centreline, the last 288-496 m a single straight segment over ground with no channel (U-Net probability
+0-0.1, the line not the low point of its cross-sections). Before step 5 (`channels_raw`, `channels_thalweg`) each
+ended on a braid at the edge of the braidplain (the system with reach 16065: 17 lines, 1.3 km); step 5 absorbed the
+braids (Matt, 10 Dec) and `_reconnect` moved the lines' ends to the nearest point of the centreline. Matt: those
+braids are the route. End steps over 200 m in the `_m` runs: Waitaha 84, Ōtaki 40, Avon 7, Waipu 3 (max 582 m).
+
+**Fix** (`centrelines._braid_routes`): over the absorbed braids (split where they meet each other or a kept line's
+end), the cheapest way from each kept line's end on them to a braidplain centreline: the braids' length plus
+`braid_route_jump_x` 3 x the straight step from where the route leaves them to the nearest centreline point (so the
+old straight step when no braid leads nearer). The braids on a route are kept, cut to the part it uses
+(`braid_route`); `_reconnect` no longer moves a node on a route to the centreline. Test: a tributary on a braid at
+the plain's edge reaches the river along it; a dead-end braid stays absorbed; no braid nearer, no route.
+
+Results (`<site>_b` against `_m`, 26a0bab): Matt's five end where they met the braids (longest step 20-26 m, was
+288-496), the route through reach 16065 carrying them on. End steps over 200 m: Waitaha 84 -> 39, Ōtaki 40 -> 36,
+Avon 7 -> 4, Waipu 3 -> 0, Ashley 0 (unchanged); braids kept as routes: Waitaha 211 lines (22.3 km of the 44.1 km
+absorbed before), Ōtaki 70 (5.8 of 18.2), Avon 13 (2.7), Waipu 13 (1.0). Of Waitaha's remaining end steps over 100 m
+mostly outside the braidplain (85, 12.9 km): 58 (7.7 km) are already in the routed lines before step 5 (mostly flow
+paths, straight across flats: the open-water problem), 22 (4.3 km) still go to the centreline where no braid leads
+nearer, 5 other.
+
+Matt's further decisions (13 Dec): a stretch of a line with no evidence along it becomes class `flow path` (option A:
+removing it would lose small channels); aerial imagery for open water, the survey closest to the LiDAR unless it is
+coarse and a newer one is better (`fine_gsd` 0.3 m); both lines of work in parallel. Imagery for the eight review
+sites' 122 tiles is being read at 0.5 m with NIR where a survey has it (`imagery.tif` in each tile bundle).
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
