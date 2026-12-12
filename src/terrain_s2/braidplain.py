@@ -10,8 +10,9 @@ patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` 
    the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
    (``hab``) is its DEM height above the bed interpolated from the stations (a local plane, Gaussian weights of sigma ``bp_bed_sigma_m``,
    on a grid of ``bp_bed_grid_m``, then bilinear; the nearest station alone gave wedges of 1 m steps across the plain).
-2. **Bare ground and water**: imagery not green (excess green 2G - R - B below ``bp_bare_exg``; NDVI below ``bp_ndvi``
-   where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
+2. **Bare ground and water**: imagery not green (excess green 2G - R - B less than ``bp_bare_exg`` above the bare
+   bed nearby: ``bed_greenness``, as the bed's height, since the surveys differ: the bed is 0-4 in the Waitaha's
+   imagery, 11-13 in the Ashley's; NDVI below ``bp_ndvi`` where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
    ``bp_local_m``: the gaps in a forest canopy are not gravel, and bluish forest in the Waitaha's imagery is no greener
    than gravel), or water (blue at least green, no canopy, within ``bp_water_hab_m`` of the bed: the Waitaha's grey-blue
    channels are as green as the limit), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Opened by ``bp_open_m`` (a track or a thin strip
@@ -20,8 +21,8 @@ patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` 
    or a bare paddock away from the river is not).
 3. **Low vegetation** (lupins, Matt): ground the core closes over within ``bp_grow_m`` (bars and gaps between its
    channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) that is scrub, not
-   pasture or bush (over ``bp_local_m``: median canopy below ``bp_veg_canopy_m``, median excess green below
-   ``bp_veg_exg`` and NDVI below ``bp_veg_ndvi``; on the Waitaha lupin bars 11, pasture 23) and no higher than
+   pasture or bush (over ``bp_local_m``: median canopy below ``bp_veg_canopy_m``, median excess green less than
+   ``bp_veg_exg`` above the bed's and NDVI below ``bp_veg_ndvi``; on the Waitaha lupin bars 11, pasture 23) and no higher than
    ``bp_veg_hab_m`` above the bed; holes in the plain up to ``bp_hole_m2`` filled where at least ``bp_hole_veg_share``
    of them is such scrub (an island of bush, and forest and pasture on terraces, stay out).
 4. Where a tile has no imagery, the LiDAR's braidplain stands.
@@ -38,7 +39,8 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_bed_pct=5.0, bp_bed_smooth_m=100.0, bp_hab_m=2.0, bp_veg_hab_m=2.5, bp_bare_exg=8.0, bp_ndvi=0.2,
                 bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
                 bp_min_area_m2=1000.0, bp_simplify_m=1.0, bp_local_m=10.0, bp_veg_exg=17.0, bp_veg_ndvi=0.5,
-                bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0)
+                bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0,
+                bp_bed_exg_pct=25.0, bp_bed_exg_max=20.0, bp_bed_exg_min_cells=50)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -77,37 +79,30 @@ def read_onto(files, T, shape, bands=1):
     return out
 
 
-def bed_heights(z, T, centres, P):
-    """The height of each cell above the bed of the braided centrelines (step 1 of the module docstring), NaN where
-    no station is near enough (more than ``bp_max_dist_m``)."""
-    from scipy.spatial import cKDTree
-    H, W = z.shape
+def _stations(centres, T, shape, P):
+    """Stations every ``bp_station_m`` along the centrelines on the grid: [(x, y, row, col)]."""
+    H, W = shape
     res = T.a
-    rr = max(1, int(round(P["bp_bed_radius_m"] / res)))
-    sx, sy, sb = [], [], []
+    out = []
     for g in centres:
         for d in np.arange(0.0, g.length + 1e-9, P["bp_station_m"]):
             q = g.interpolate(d)
             c, r = int((q.x - T.c) / res), int((T.f - q.y) / res)
             if 0 <= r < H and 0 <= c < W:
-                w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
-                v = w[np.isfinite(w)]
-                if v.size:
-                    sx.append(q.x)
-                    sy.append(q.y)
-                    sb.append(float(np.percentile(v, P["bp_bed_pct"])))
-    if not sx:
-        return np.full((H, W), np.nan, np.float32)
-    xy = np.c_[sx, sy]
-    sb = np.asarray(sb)
-    tr = cKDTree(xy)
-    bed = np.array([np.median(sb[tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy])
-    cx = T.c + (np.arange(W) + 0.5) * res
-    cy = T.f - (np.arange(H) + 0.5) * res
-    # the bed on a coarse grid: Gaussian-weighted stations (sigma bp_bed_sigma_m), the nearest beyond 3 sigma;
-    # then bilinear onto the cells (the nearest station alone gave wedges of 1 m steps across the plain)
+                out.append((q.x, q.y, r, c))
+    return out
+
+
+def _field(xy, val, T, shape, P):
+    """Station values ``val`` at ``xy`` onto the grid: on a coarse grid of ``bp_bed_grid_m`` a local plane through the
+    stations (Gaussian weights, sigma ``bp_bed_sigma_m``; the nearest station beyond 3 sigma, up to ``bp_max_dist_m``),
+    then bilinear onto the cells. The nearest station alone gave wedges of 1 m steps across the plain; a weighted mean
+    is biased at the ends of a reach on a slope."""
     from scipy.ndimage import map_coordinates
-    hab = np.full((H, W), np.nan, np.float32)
+    from scipy.spatial import cKDTree
+    H, W = shape
+    res = T.a
+    tr = cKDTree(xy)
     g, sig = P["bp_bed_grid_m"], P["bp_bed_sigma_m"]
     gx = np.arange(T.c, T.c + W * res + g, g)
     gy = np.arange(T.f, T.f - H * res - g, -g)
@@ -115,7 +110,7 @@ def bed_heights(z, T, centres, P):
     nodes = np.c_[GX.ravel(), GY.ravel()]
     M = cKDTree(nodes).sparse_distance_matrix(tr, 3.0 * sig, output_type="coo_matrix")
     w = np.exp(-0.5 * (M.data / sig) ** 2)
-    dx, dy, bb = xy[M.col, 0] - nodes[M.row, 0], xy[M.col, 1] - nodes[M.row, 1], bed[M.col]
+    dx, dy, bb = xy[M.col, 0] - nodes[M.row, 0], xy[M.col, 1] - nodes[M.row, 1], val[M.col]
     S = lambda v: np.bincount(M.row, w * v, minlength=len(nodes))       # noqa: E731
     sw = S(1.0)
     ridge = sw * P["bp_bed_ridge_m"] ** 2               # a lone straight centreline says nothing across it
@@ -123,31 +118,71 @@ def bed_heights(z, T, centres, P):
                   np.stack([S(dx), S(dx * dx) + ridge, S(dx * dy)], -1),
                   np.stack([S(dy), S(dx * dy), S(dy * dy) + ridge], -1)], -2)
     rhs = np.stack([S(bb), S(dx * bb), S(dy * bb)], -1)
-    ok = sw > 1e-6                                      # a local plane: no bias at the ends of a reach on a slope
+    ok = sw > 1e-6
     fit = np.full(len(nodes), np.nan)
     if ok.any():
         fit[ok] = np.linalg.solve(A[ok], rhs[ok][..., None])[:, 0, 0]
     dn, kn = tr.query(nodes, distance_upper_bound=P["bp_max_dist_m"] + g)
-    near = np.where(np.isfinite(dn), bed[np.minimum(kn, len(bed) - 1)], np.nan)
+    near = np.where(np.isfinite(dn), val[np.minimum(kn, len(val) - 1)], np.nan)
     gb = np.where(ok, fit, near).reshape(GX.shape)
+    out = np.full((H, W), np.nan, np.float32)
+    cols = (np.arange(W) + 0.5) * res / g
     for r0 in range(0, H, 512):
         rows = (np.arange(r0, min(r0 + 512, H)) + 0.5) * res / g
-        cols = (np.arange(W) + 0.5) * res / g
         R, Cc = np.meshgrid(rows, cols, indexing="ij")
-        b = map_coordinates(gb, [R, Cc], order=1, mode="nearest", cval=np.nan)
-        hab[r0:r0 + 512] = z[r0:r0 + 512] - b
-    return hab
+        out[r0:r0 + 512] = map_coordinates(gb, [R, Cc], order=1, mode="nearest")
+    return out
 
 
-def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
+def bed_heights(z, T, centres, P):
+    """The height of each cell above the bed of the braided centrelines (step 1 of the module docstring), NaN where
+    no station is near enough (more than ``bp_max_dist_m``)."""
+    from scipy.spatial import cKDTree
+    rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
+    xy, sb = [], []
+    for x, y, r, c in _stations(centres, T, z.shape, P):
+        w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
+        v = w[np.isfinite(w)]
+        if v.size:
+            xy.append((x, y))
+            sb.append(float(np.percentile(v, P["bp_bed_pct"])))
+    if not xy:
+        return np.full(z.shape, np.nan, np.float32)
+    xy, sb = np.asarray(xy), np.asarray(sb)
+    tr = cKDTree(xy)
+    bed = np.array([np.median(sb[tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy])
+    return z - _field(xy, bed, T, z.shape, P)
+
+
+def bed_greenness(exg, ok, T, centres, P):
+    """The excess green of the bare bed near each cell: at each station the ``bp_bed_exg_pct`` percentile of ``exg`` over
+    the cells ``ok`` (low, no canopy) within ``bp_bed_radius_m``, interpolated as the bed (``_field``), at most
+    ``bp_bed_exg_max`` (a "braided" reach through pasture does not make pasture bare); 0 where no station has any.
+    The surveys differ: the bare bed is 0-4 in the Waitaha's imagery, 4-13 in the Otaki's, 11-13 in the Ashley's
+    (Canterbury 2022) and the banks 10-50."""
+    rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
+    xy, sv = [], []
+    for x, y, r, c in _stations(centres, T, exg.shape, P):
+        sl = (slice(max(r - rr, 0), r + rr + 1), slice(max(c - rr, 0), c + rr + 1))
+        v = exg[sl][ok[sl] & np.isfinite(exg[sl])]
+        if v.size >= P["bp_bed_exg_min_cells"]:
+            xy.append((x, y))
+            sv.append(float(np.percentile(v, P["bp_bed_exg_pct"])))
+    if not xy:
+        return np.zeros(exg.shape, np.float32)
+    f = _field(np.asarray(xy), np.asarray(sv), T, exg.shape, P)
+    return np.minimum(np.nan_to_num(f, nan=0.0), P["bp_bed_exg_max"]).astype(np.float32)
+
+def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P, exg_bed=None):
     """The braidplain on the grid (steps 2-3 of the module docstring): ``rgb`` (3, H, W) 0-255 (NaN no imagery),
     ``nir`` (H, W) or None, ``seeds`` the cells of the braided centrelines and the LiDAR's braidplain, ``road`` the
-    roads. Returns (plain, core) boolean grids."""
+    roads, ``exg_bed`` the excess green of the bare bed nearby (``bed_greenness``; 0 if None): the limits on excess
+    green are above it. Returns (plain, core) boolean grids."""
     from scipy import ndimage as ndi
     res = P["res"]
     nb = max(1, int(round(P["bp_local_m"] / res))) | 1                 # the neighbourhood (odd, cells)
     with np.errstate(invalid="ignore"):
-        exg = np.nan_to_num(2.0 * rgb[1] - rgb[0] - rgb[2], nan=255.0)
+        exg = np.nan_to_num(2.0 * rgb[1] - rgb[0] - rgb[2], nan=255.0) - (0.0 if exg_bed is None else exg_bed)
         canopy = np.nan_to_num(dsm - z, nan=0.0)
         exg_l = ndi.median_filter(exg, size=nb)                       # gaps in a forest canopy are not gravel
         can_l = ndi.median_filter(canopy, size=nb)
@@ -220,7 +255,7 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     whole = unary_union(centres).buffer(P["bp_max_dist_m"])
     B = [Path(bundles) / t for t in tiles]
     polys, cell = [], res * res / 1e4
-    tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0)
+    tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0, bed_exg=[])
     for area in getattr(whole, "geoms", [whole]):                 # each braided reach on its own grid
         cs = [g for g in centres if g.intersects(area)]
         x0, y0, x1, y1 = area.bounds
@@ -243,6 +278,9 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
             nir = img[3] if np.isfinite(img[3]).any() else None
             hab = bed_heights(z, T, cs, P)
             hab[~win] = np.nan
+            with np.errstate(invalid="ignore"):
+                flat = (hab <= P["bp_water_hab_m"]) & (np.nan_to_num(dsm - z, nan=0.0) < P["bp_bare_canopy_m"])
+                eb = bed_greenness(2.0 * img[1] - img[0] - img[2], flat, T, cs, P)
             seeds = lp | (rasterize([(g, 1) for g in cs], out_shape=(H, W), transform=T, all_touched=True) > 0)
             road = np.zeros((H, W), bool)
             if roads is not None and len(roads):
@@ -250,7 +288,8 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
                 if len(rr):
                     road = rasterize([(g.buffer(P["bp_road_m"]), 1) for g in rr.geometry], out_shape=(H, W),
                                      transform=T) > 0
-            plain, core = plain_mask(img[:3], nir, z, dsm, hab, seeds, road, dict(P, res=res))
+            plain, core = plain_mask(img[:3], nir, z, dsm, hab, seeds, road, dict(P, res=res), exg_bed=eb)
+            tot["bed_exg"] += [float(np.median(eb[win]))] if win.any() else []
             tot["core_ha"] += float(core.sum()) * cell
             tot["low_vegetation_ha"] += float((plain & ~core).sum()) * cell
             plain |= noimg & lp                                     # no imagery: the LiDAR's braidplain stands
@@ -263,6 +302,7 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     rec.update(source="imagery", area_ha=round(poly.area / 1e4, 1) if poly is not None else 0.0,
                core_ha=round(tot["core_ha"], 1), low_vegetation_ha=round(tot["low_vegetation_ha"], 1),
                lidar_ha=round(lidar_plain.area / 1e4, 1) if lidar_plain is not None else 0.0,
-               no_imagery_share=round(tot["no_imagery"] / max(tot["cells"], 1), 3))
+               no_imagery_share=round(tot["no_imagery"] / max(tot["cells"], 1), 3),
+               bed_excess_green=[round(v, 1) for v in tot["bed_exg"]])
     log(f"braidplain: {rec}")
     return poly, rec
