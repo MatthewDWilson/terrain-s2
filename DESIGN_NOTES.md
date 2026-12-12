@@ -3356,6 +3356,64 @@ Matt's further decisions (13 Dec): a stretch of a line with no evidence along it
 removing it would lose small channels); aerial imagery for open water, the survey closest to the LiDAR unless it is
 coarse and a newer one is better (`fine_gsd` 0.3 m); both lines of work in parallel. Imagery for the eight review
 sites' 122 tiles is being read at 0.5 m with NIR where a survey has it (`imagery.tif` in each tile bundle).
+
+### The braidplain from imagery, and braid connections (13 Dec)
+
+Matt (13 Dec, `waitaha_1580_b`): channel 15798 should carry straight on into braid 323 and the braidplain, but turns
+95 degrees into 15807; 15777 and 15743 still jump. "A channel ... is a curve, not a sharp turn", so sharp turns are to
+be penalised; connecting a channel to the braidplain is enough evidence that it belongs to the network. So: a map of
+the braidplain (clear in the imagery) as a product layer, and a class `braid connection` (a channel, `channel` True)
+from where a line enters the plain to the estimated centreline. Lupins encroach on the plain, low in greenness and
+next to the open bed: included, with guards (Matt asked whether that causes errors elsewhere; see below).
+
+**Braidplain** (`braidplain.py`; layer `braidplain`, source imagery and LiDAR), on a 2 m grid within 1500 m of the
+braided centrelines, from the tiles' `imagery.tif`, `dem.tif`, `dsm.tif`:
+
+1. The bed: stations every 10 m on the braided centrelines, at each the 5th percentile of the DEM within 40 m,
+   median-smoothed within 100 m, then a Gaussian-weighted local plane (sigma 100 m) on a 20 m grid, bilinear onto the
+   cells. The nearest station alone gave wedges of 1 m steps across the plain; a weighted mean is biased at the ends of
+   a reach on a slope.
+2. The bed's greenness, the same way (25th percentile of excess green 2G - R - B on low ground with no canopy within
+   40 m; at most 20). The surveys differ: the bare bed is 0-4 in the Waitaha's imagery (West Coast 2024-26), 4-13 in the
+   Ōtaki's, 11-13 in the Ashley's (Canterbury 2022). With a fixed limit of 8 the Ashley's plain came to 4 ha of the
+   LiDAR's 431.
+3. Bare ground and water: less than 8 greener than the bed (NDVI under 0.2 where there is NIR), or water (blue at least
+   green, within 1 m of the bed: the Waitaha's grey-blue channels are as green as the limit); no canopy (DSM - DEM under
+   1 m, there and as the median over 10 m: gaps in a forest canopy are not gravel, and bluish forest is no greener than
+   gravel); at most 2 m above the bed; off the roads (6 m). Opened by 10 m (a gravel track joined a rush clearing in the
+   Waitaha forest to the bed), the pieces touching a braided centreline or the LiDAR's plain are the core.
+4. Low vegetation (lupins): what the core closes over within 15 m (bars and gaps between its channels, not a fringe
+   along a straight bank) that is scrub over 10 m (canopy under 2.5 m, less than 17 greener than the bed; Waitaha lupin
+   bars 11, pasture 23), at most 2.5 m above the bed; holes up to 2 ha filled where at least half is such scrub.
+5. No imagery: the LiDAR's plain stands.
+
+The first version took in pasture on the low terraces and a forest lobe (Waitaha 677 ha with 168 connections, some
+crossing a bush island); the neighbourhood canopy, the scrub greenness limit and the hole rule took those out.
+
+**Braid connections** (`centrelines._connections`): a line whose downstream end reaches the plain (in it, or within
+30 m on an absorbed braid) is cut where it last enters it and joined in a straight line to a station (every 10 m) on
+the braided centreline, the one costing least: distance + 200 m x the turn from the line's last 20 m beyond 30 degrees
+(of 180) + 200 m x the junction angle beyond 30 degrees (of 90; beyond 90, upstream, not taken). It must stay on the
+plain (at most 10 m off it: not across a bush island), turn at most 90 degrees where any station allows, and be at most
+3 x the distance to the nearest station (at least 150 m; on the Ōtaki outflows had fanned 800 m from one point). A
+line leaving the plain from an absorbed braid (its start had jumped across the plain to the centreline) keeps its own
+course and is joined from upstream the same way, mirrored (`connection_flow` "out of the plain"). An end that another
+kept line carries on from, a source in the plain, or the river itself going on, is left. Columns
+`connection_turn_deg`, `connection_join_deg`.
+
+Absorption and connections only beside a braided centreline (`braidplain.braided_reach`: within 1500 m of the merged
+braided centrelines, flat at their ends). The Waitaha's bed runs on below the bridge to the mouth and between braided
+reaches, where there is no braided centreline; lines there were absorbed and jumped up to 1.4 km to a centreline's end.
+The `braidplain` layer is the whole plain. And with the plain mapped, `_reconnect` moves no end more than 100 m to the
+centreline (`cl_max_jump_m`): where no connection can be made, the end stays on its absorbed braid (`unjoined`).
+
+Results (`<site>_c`, 8a048d8; RESULTS)
+
+Errors elsewhere (Matt's question on the lupins): RESULTS-ELSEWHERE
+
+Tests: the bare bed, lupins in, pasture, bush, terrace, bare paddock and road out; a greener survey measured from its
+own bed; the bed following the river down; a tributary cut at the plain and joined downstream; round a bush island; a
+line leaving the plain from a braid joined from upstream, a source left; no long jump from an absorbed braid.
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

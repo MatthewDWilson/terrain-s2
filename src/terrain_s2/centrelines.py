@@ -669,6 +669,8 @@ def _connections(lines, new, gone, braided, plain, P):
                     if turn[k_] > cap:
                         continue
                     seg = LineString([(entry.x, entry.y), tuple(st[k_, :2])])
+                    if any(seg.crosses(c_["geometry"]) for c_ in conns):
+                        continue                          # no two connections crossing (Waitaha: in and out in an X)
                     if seg.difference(plain).length <= P["bc_outside_m"]:   # across the plain, not islands
                         k = int(k_)
                         break
