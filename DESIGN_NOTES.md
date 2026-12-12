@@ -3407,9 +3407,34 @@ reaches, where there is no braided centreline; lines there were absorbed and jum
 The `braidplain` layer is the whole plain. And with the plain mapped, `_reconnect` moves no end more than 100 m to the
 centreline (`cl_max_jump_m`): where no connection can be made, the end stays on its absorbed braid (`unjoined`).
 
-Results (`<site>_c`, 8a048d8; RESULTS)
+Also no two connections may cross (an inflow and an outflow had crossed in an X).
 
-Errors elsewhere (Matt's question on the lupins): RESULTS-ELSEWHERE
+Results (`<site>_c`; Waitaha 76853e9, Ōtaki and Avon 8a048d8, Ashley and Waipu 8d077f7):
+
+| Site | Plain (LiDAR's) | Connections | Longest | End steps over 200 m `_m` / `_b` / `_c` |
+|---|---|---|---|---|
+| Waitaha | 670 ha (628) | 80, 16.8 km | 457 m | 84 / 39 / 5 |
+| Ōtaki | 214 ha (296) | 45, 5.7 km | 267 m | 40 / 36 / 31 |
+| Ashley | 368 ha (431) | 1 | 140 m | 0 / 0 / 0 |
+| Avon | 1027 ha (702) | 9, 2.1 km | 438 m | 7 / 4 / 4 |
+| Waipu | 0.4 ha (22) | 0 | - | 3 / 0 / 0 |
+
+Waitaha: connection turns median 29 degrees (90th percentile 74), junction angles 32 (67); 68 into the plain, 12 out of
+it; 61 ends left unjoined rather than jump; the end steps over 200 m left are outside braided reaches. Matt's three:
+15798 (now 15699) carries on as a stream along the east margin of the plain and reaches the river through 15709 and
+15733 (no 90 degree turn); 15777 (15752) follows the west channel beside the bush island; 15743 (15643) runs south
+through the forest beside the rush clearing to a stream; none jumps. Ōtaki's remaining long steps are outside the
+braided reach (as in `_b`). Avon's braided reaches are a large braided river west of the city (x 1526-1541 km; the
+catchment's extent is an open question): the plain misses much of its very wide gravel, the bed's greenness at the
+cap of 20 in two of its three reaches. Waipu's "braids" are in pasture (the bed's greenness at the cap): no plain, so
+nothing absorbed, which is right.
+
+Errors elsewhere (Matt's question on the lupins): on the Waitaha the plain follows the gravel and water, with 74 ha
+of scrub and lupin bars; the first version took in pasture on the low terraces and a forest lobe (fixed above), and
+what remains beyond the open bed is low scrub between the gravel and the paddocks on the east bank, within 2.5 m of
+the bed. On the Ashley a few small scrub patches beyond the willow banks. No pasture, paddocks, roads or bush in the
+plain at the five sites as far as checked; the risk is the other way, a plain too small where the bed is greener than
+the cap (Avon).
 
 Tests: the bare bed, lupins in, pasture, bush, terrace, bare paddock and road out; a greener survey measured from its
 own bed; the bed following the river down; a tributary cut at the plain and joined downstream; round a bush island; a
