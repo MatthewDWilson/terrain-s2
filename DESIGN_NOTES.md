@@ -3212,6 +3212,120 @@ layer to read the CRS from): `scripts/stage_b.py` now records such a tile with n
 for an empty layer, and stage A uses stage C's network for it. Test: `test_stage_b_tile_without_channels`. Tiles at sea
 will be common in the national run.
 
+### Matt's review of Kaupokonui, Avon, Kaikokopu and Ōtaki: four fixes (12 Dec)
+
+Branch `stage2/review-fixes` (from `stage2/outlets`). Matt's review (12 Dec) and what was found:
+
+- **Kaupokonui: the thalweg layer misses the flow paths across roads.** By design: `channels` is the merged network
+  (moved centrelines and every line not moved, flow paths included, all connected); `channels_thalweg` holds only
+  the moved lines' old positions, for comparison (Kaupokonui: 533 km moved, 147 km unchanged, all 138 km of flow
+  paths among them). No change.
+- **Avon: much of the Avon classed flow path, and the centreline moved it off its course into town.** Two causes.
+  (1) 6.2 km of the lower Avon was taken as braided (the red zone's flat floodplain with ponds passed the width and
+  thread tests) and moved to a "braidplain centre" up to 170 m away. Braided reaches elsewhere fall 0.002-0.009
+  (Waimakariri, Ashley, Ōtaki, Waitaha: length-weighted median 0.0025-0.0066); the lower Avon 0.0000, 83 %
+  hydro-flattened. **Fix:** a braided section also needs the bed (the lowest point of each section's extent) to fall
+  at least `braid_min_slope` 0.001 over `braid_window_m` (least-squares slope; the thalweg's own bed is flat where it
+  crosses the bed, so was not used). (2) The routed line strayed more than `evid_dist_m` (6 m) from the OSM Avon in
+  town, so its pieces had no evidence and became flow paths, while matching then found the river along them
+  (osm_share 0.83). **Fix** (`mapped_class_along`): a flow path along which a mapped channel runs for half its
+  length or more takes that channel's class (OSM before council; `class_source` "osm along").
+- **Ōtaki: the catchment edge runs along the river's south bank near the mouth; a culvert at (1777891, 5485611)
+  should join the drained land behind it.** The culvert is through a LINZ embankment with a farm track on it (crest
+  3.7 m; land behind 0.3-0.8 m; the river 0.15 m). Stage C had three probable candidates there (p_structure 0.66-0.89)
+  but they are 390 m from a road, and stage A rebuilt a point candidate's cut only across a road. **Fix**
+  (`cut_ways`): the cut is square to the nearest road, rail line, track, OSM way or LINZ embankment (the tile's
+  `context.gpkg`). These lines only orient the cuts; crossings and `needs_structure` still use roads.
+- **Avon: the estuary exit.** The boundary there lies over water with no returns, so the reference level failed
+  ("no DEM on the boundary near the exit"). **Fix** (Matt's choice of three): the median of the LiDAR within
+  `ref_radius_m` of the exit (`ref_source` "around the exit").
+
+Results (stage A with these fixes, then with the mouths below; `<site>_m`):
+
+| | before (`_o`) | after (`_m`) |
+|---|---|---|
+| Avon: OSM Avon > 15 m from the network | 6.9 km | 0.8 km |
+| Avon: along the OSM Avon, flow path / braidplain | 3.8 / 1.6 km | 0.3 / 0 km (Waimakariri braidplain 15.3 km kept) |
+| Ōtaki: catchment; Matt's culvert | 356.8 km², the point 3.8 m outside | 362.9 km² (IoU 0.943), the point 546 m inside |
+| flow paths given their mapped class | - | Ōtaki 10.9 km, Waipu 0.9, Kaupokonui 0.5, Ashley 0.1, SH12 0.04 |
+| braided km | Ashley 18.0, Ōtaki 9.4, Waipu 1.5 | Ashley 16.0, Ōtaki 9.3, Waipu 1.2 |
+
+Waitaha (`_m`): catchment unchanged (313.4 km², IoU 0.978); 2.9 km of flow path took its mapped class (river
+94.3 -> 98.8 km). The Ashley lost 1.7 km of braidplain at its tidal end (bed -0.6 to 2 m, into the estuary) and 0.5 km at x 1568000
+(bed ~28 m, to check). The Waihoihoi's false braiding at Waipu (1.1 km) is not this cause and stays. At Ōtaki the
+cut through Matt's culvert works (crest 3.8 -> 0.4 m on the routed DEM) and the ground beside it drains through it,
+but the OSM drain south of it (burned 5 m) leads east and crosses the embankment 342 m east (1778233, 5485601), 82 m
+from the nearest probable candidate: no mapped line crosses there; for Matt to check which way the drain runs.
+
+The Avon's LiDAR catchment is still refused (117 km² against MfE's 166, IoU 0.48): 74 km² of MfE's polygon drains
+elsewhere on the LiDAR (21 km² west of the city to a pit 40 m up on the window's edge, the rest in pieces below the
+mouth size), in a city whose stormwater is piped; MfE's polygon is kept. For Matt.
+
+### Catchments with several mouths (12 Dec)
+
+Matt (12 Dec): "rivers in New Zealand often end with discontinuities so there will be several situations with
+multiple mouths"; the one-outlet design was an oversight. His rule: two mouths are one catchment when the network
+upstream is joined somewhere, else different catchments. Kaikokopu: the LiDAR gives a 117 km² and a 49 km² system;
+no OSM or council line crosses between them, but 29 detected reaches (5.5 km) do, the lowest point of the divide
+0.23 m.
+
+`catchment_refine.other_mouths` (step 3b): on the window's routing, the cells of MfE's polygon that leave it not
+through the main outlet's basin are grouped by the cell where they leave (an exit). An exit draining at least
+`mouth_min_km2` 0.5 and `mouth_min_share` 5 % of the polygon is taken when it reaches the sea (at the main mouth, or
+its own pit no more than `mouth_max_rise_m` 2 m above the main exit's reference level: the Avon's first try took
+21 km² draining inland off the window, 40 m up) and is joined: at the same mouth, or by a channel (a connected
+system of mapped lines and detected reaches at the evidence threshold running at least `link_min_m` 200 m in both
+basins). Joined by a channel, it is another outlet with its own path to below high water; at the same mouth, it has
+no outlet of its own and the main outlet moves down to where its flow joins, then on from there as from an exit
+(to below high water, open water or `extend_max_m`). The catchment is every cell draining to
+the outlets. Stage A routes to every outlet (`route` with a list: `pyflwdir.dem.fill_depressions` with the outlets
+as the only pits, as `from_dem` cannot take them; raising the other edge cells instead failed, one corner taking the
+whole catchment); `outlet` and `outlet_path` hold every outlet, the main first; `rec["mouths"]` lists the largest
+other exits and why each was or was not taken. The reconciliation (`reconcile_catchments.py`) takes every outlet: a
+catchment merges where any of its outlets lies inside another, and a merged group keeps the outlets that drain
+through no other member. Tests: two valleys with their own mouths, joined by a detected channel or not; a side
+channel meeting the river past the end of the main path; a two-mouth catchment in the reconciliation.
+
+Kaikokopu with these rules: the 118 km² system's exit (1906462, 5812392) reaches the same pit as the main path, so
+it joined at the same mouth; the catchment came to 194.4 km² (IoU 0.869), one outlet. But the outlet was still
+1325 m from the coastline: see the next section.
+
+### A path the routing leaves short of the sea: on along the mapped waterways (12 Dec)
+
+Kaikokopu's lowland is drained by canals (Wharere, Kaikokopu, Pongakawa) whose beds the LiDAR puts at -2.8 m and
+stage A burns to -4.8 to -6 m, in ground at 0-1 m. On the window's routing such a network is one flat trench below
+sea level, and the flow takes whichever trench reaches an edge first: here the Wharere Canal ran south (inland) from
+the coast to the confluence, then east along a deeper drain (-5.8 m) to the window's edge beside the estuary,
+1.6 km east (9 km of path). The extension, both legs, ran its whole `extend_max_m` (1000 m) without meeting a stop:
+the ground never fell to the target (z_ref -0.11 m, the boundary through burned drains; target -2.11 m), and the
+estuary's water (0.06-0.1 m) is above the reference level, so not "open water". The OSM Wharere Canal ends at the
+coastline (7 m), where stage A's own routing (within the polygon) had 132 km² reaching the sea.
+
+**Fix** (step 3c, `sea_route` and `reroute`): when the path stops on distance and never comes within
+`sea_route_min_m` 250 m of the sea (OSM coastline and tidal areas), it goes on along the mapped waterways
+(OSM river, canal or stream, buffered by `sea_route_corridor_m` 10 m) from the first path cell on them to the
+nearest cell within `coast_m` of the sea (OSM coastline and tidal areas), by least cost (each step's length x (1 +
+the height above the target level), so the route keeps to the bed), up to `sea_route_max_m` 5000 m. The window is
+then routed again with the route's end as an outlet as well as the edges (lowered below the DEM, so the trench
+network around it drains there first), and the catchment, the other mouths and the rest follow that routing.
+`extend_stop` records "...; then along the mapped waterways to the sea (m)", `sea_route_m` its length (else
+`sea_route` says why not). Paths that stop on the target level, open water, a joining river or the DEM's edge are
+unchanged. Four of the review sites stop on distance: Ashley, Avon and Waipu come within 250 m of the sea (their
+paths wander in the estuary) and are unchanged; only Kaikokopu takes the route. A first version (57df095) took the
+route whenever the path did not come within `coast_m` (20 m): Waipu's path, which ends 56 m from the coastline in its
+estuary, was pulled 390 m back upstream to the 20 m line, and paths already at the sea gave a one-cell route (Ashley
+and the Avon failed); hence `sea_route_min_m` (0dab1f6). Tests: the route up a burned canal to the sea when the
+routing's way is a deeper drain east (and none beyond `sea_route_max_m` or with no mapped waterway); the rerouting
+sends the canal to the sea.
+
+Kaikokopu (`kaikokopu_2881_m`, 0dab1f6): the outlet is at (1906578, 5813498), 3 m from the coastline, where the
+Wharere Canal meets the estuary; path 2805 m along the canal from the Pokopoko exit. Catchment 197.8 km² against
+MfE's 176.7 (IoU 0.856; gained 25.1, lost 4.0), one outlet: both systems (Kaikokopu Canal 118 km², Wharere 58)
+now drain to it on the rerouted window, so no other mouth is considered. The gains: 11.7 km² of coastal plain to the
+west (1898400-1905952, before too), 6.3 km² inland at (1906064, 5800374) (before too), and 5.0 km² between the
+Wharere and Pongakawa canals (1906464-1908980), the drains that ran east before. In a pumped, gated lowland the
+LiDAR cannot settle which way these drains run: for Matt.
+
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;
