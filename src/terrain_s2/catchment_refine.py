@@ -368,11 +368,13 @@ def refine(catchment, W, sea, tiles, cores, bundles, E, ev_burn, cross, roads, P
                 conf = max(conf, j or 0)
         if conf > 0:
             path = np.r_[path, main_tr[1:conf + 1]]
+            p2, why3, _ = extend(*divmod(int(path[-1]), shape[1]), z_ref)     # and on from there, as from an exit
+            path = np.r_[path, p2[1:]]
             line = LineString([_xy(T, *divmod(int(i), shape[1])) for i in path])
             o = int(path[-1])
             oxy2 = _xy(T, *divmod(o, shape[1]))
             rec.update(extend_m=round(float(line.length), 1), outlet_x=oxy2[0], outlet_y=oxy2[1],
-                       extend_stop=f"{why}; then to where the other system joins (the same mouth)",
+                       extend_stop=f"{why}; to where the other system joins (the same mouth), then {why3}",
                        same_mouth_km2=round(sum(m["inside_km2"] for m in mouths if m["how"] == "the same mouth"), 3))
         mouths = [m for m in mouths if m["how"] != "the same mouth"]
     else:

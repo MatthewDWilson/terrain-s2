@@ -1383,6 +1383,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         log(f"other outlets: {orep['others']}")
     else:
         flw = route(z5, T5, outlet)
+        orep["chosen"]["area_km2"] = round(float(flw.upstream_area("m2").ravel()[outlet]) / 1e6, 4)   # the final routing's
     S = segments(flw, T5, cmask, P)
     upa = flw.upstream_area("m2")
     # 3. evidence along each segment: a mapped line or a detected reach at or above the threshold within evid_dist
