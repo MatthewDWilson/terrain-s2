@@ -13,7 +13,8 @@ patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` 
 2. **Bare ground and water**: imagery not green (excess green 2G - R - B below ``bp_bare_exg``; NDVI below ``bp_ndvi``
    where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
    ``bp_local_m``: the gaps in a forest canopy are not gravel, and bluish forest in the Waitaha's imagery is no greener
-   than gravel), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Opened by ``bp_open_m`` (a track or a thin strip
+   than gravel), or water (blue at least green, no canopy, within ``bp_water_hab_m`` of the bed: the Waitaha's grey-blue
+   channels are as green as the limit), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Opened by ``bp_open_m`` (a track or a thin strip
    does not join a patch: on the Waitaha a gravel track joined a rush clearing in the forest), its pieces that touch a
    braided centreline or the LiDAR's braidplain, with their edges and narrow channels back, are the core (a gravel pit
    or a bare paddock away from the river is not).
@@ -37,7 +38,7 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_bed_pct=5.0, bp_bed_smooth_m=100.0, bp_hab_m=2.0, bp_veg_hab_m=2.5, bp_bare_exg=8.0, bp_ndvi=0.2,
                 bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
                 bp_min_area_m2=1000.0, bp_simplify_m=1.0, bp_local_m=10.0, bp_veg_exg=17.0, bp_veg_ndvi=0.5,
-                bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0)
+                bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -154,6 +155,9 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P):
         if nir is not None:
             ndvi = (nir - rgb[0]) / (nir + rgb[0])
             bare &= ~(ndvi >= P["bp_ndvi"])
+        water = (np.nan_to_num(rgb[2] - rgb[1], nan=-1.0) >= 0) & (can_l < P["bp_bare_canopy_m"]) \
+            & (hab <= P["bp_water_hab_m"])                 # bluish water on the bed (Waitaha: excess green ~8)
+        bare |= water
         low = hab <= P["bp_hab_m"]
         scrub = (can_l < P["bp_veg_canopy_m"]) & (exg_l < P["bp_veg_exg"])  # lupins, not pasture or bush
         if nir is not None:
