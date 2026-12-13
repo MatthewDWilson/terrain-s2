@@ -3439,6 +3439,59 @@ the cap (Avon).
 Tests: the bare bed, lupins in, pasture, bush, terrace, bare paddock and road out; a greener survey measured from its
 own bed; the bed following the river down; a tributary cut at the plain and joined downstream; round a bush island; a
 line leaving the plain from a braid joined from upstream, a source left; no long jump from an absorbed braid.
+
+### The braidplain's bed from every line on gravel, and not browner than the bed (14 Dec)
+
+Matt checked the Waitaha's braidplain (`waitaha_1580_c`, 13 Dec): useful, with errors both ways. In the plain in
+reality but left out: fids 13204, 13982, 14687, 15961, 16001, 15744, 15304, 8889; out in reality but in: 13672, 16264
+(he suspected the lupins had drawn in ground beside the river). Diagnosis along each line: all eight left out were
+bare gravel by colour; they failed the height. The bed came only from stations on the braided centrelines, and
+between braided reaches, below them to the mouth, in the gorge and on tributaries' fans (8889: a side river's gravel
+fan 35 m above the main bed) the centrelines were 400 m to 2.8 km away; past 3 sigma (300 m) the bed switched to the
+nearest station, with straight steps of metres across the bed. The two taken in were paddocks at the river's level
+west of it (hab -1 to 1), dry or ploughed, as grey-green as the gravel in excess green (one stream through them
+bluish, as water): the bed's greenness there had run up to 10 (a local plane through it), making pasture "bare". Not
+the lupins: the paddocks were in the core.
+
+Changes (`braidplain.py`):
+
+- **The bed** also from every line (thalweg, any class) where it runs over gravel (bare or water over at least
+  `bp_bed_line_gravel` 0.5 of the cells within 40 m, the colours from a first bed off the braided centrelines), from
+  within `bp_bed_line_radius_m` 5 m and not smoothed along the line (40 m on a steep fan was 2-3 m low; a median
+  along a steep line is low at its end). `centrelines` passes the thalwegs of all lines (`lines`).
+- **A continuous field**: the local plane (sigma 100 m, now to 4 sigma) blends where stations are few
+  (`a = sw / (sw + bp_bed_blend_w)`) into a broad plane (sigma `bp_bed_far_sigma_m` 500 m on a 100 m grid; the
+  nearest station only beyond 1.5 km). The bed's colours (greenness, brownness) are weighted means, not planes.
+- **Not brown**: bare also needs red - blue (median over 10 m) less than `bp_bare_brown` 15 above the bed's
+  (`bed_brownness`: the median over the bed's dry cells, blue under green; with the water channels it was -14 beside
+  gravel at -1). Bed red - blue at the five sites: Waitaha -1 (90th percentile 15), Otaki 15 (brown), Ashley 4, Avon
+  -2; the Waitaha paddocks 15-25 above the bed.
+- **Along the rivers**: the grid also covers the candidate (river) lines within `bp_reach_extend_m` 5 km of the
+  braided centrelines, buffered `bp_reach_m` 300 m (tributaries' gravel, the reach to the mouth; 3 km cut the
+  Waitaha's mouth straight), and a river line on gravel (share 0.5) is a seed of the core. Absorption and
+  connections still use only the plain beside the braided centrelines (`braided_reach`).
+
+Results (acc5250): Matt's ten Waitaha lines all right (eight in: shares 1.0, 15304 0.85; two out: 0.0; on 13 Dec five
+of the ten were wrong).
+
+| Site | Plain 13 Dec | Plain 14 Dec | Connections | Longest |
+|---|---|---|---|---|
+| Waitaha | 670 ha | 1020 ha | 82, 18.5 km | 868 m (457) |
+| Ōtaki | 214 ha | 265 ha | 41, 5.3 km | 379 m (267) |
+| Ashley | 368 ha | 435 ha | 1 | 140 m |
+| Avon | 1027 ha | 1478 ha | 12, 4.1 km | 771 m (438) |
+| Waipu | 0.4 ha | 0.4 ha | 0 | - |
+
+The Waitaha plain is now continuous from the gorge to the mouth lagoon, with the tributaries' gravel (east branch,
+8889's fan, 15744/15304 near the coast); the pasture strips on the west bank are gone. New errors at the coast, for
+Matt: the beach beside the mouth is taken in (Ōtaki 26 ha north of the mouth; Waitaha a strip west of it) and the
+Ashley's estuary (about 70 ha of lagoon and flats); the DEM covers the sea there, so it gives no coast to stop at
+(OSM coastline and tidal flats would). The mouth's deep green water (Waitaha) is still left out (not blue, not
+bare). With the wider plain, connections from its far margins are longer (Waitaha 16663 868 m and 16628 845 m from
+side channels on the margin to a centreline on the other side; Avon 771 m).
+
+Tests: the bed carried on beyond the centreline without steps; a tributary's bed from its own line on gravel (and not
+from a line over pasture); a paddock browner than the bed out, a brown bed in.
 ## Tested versions (pip, sandbox, 30 Sep 2026; scikit-image 0.26.0 added 1 Oct 2026)
 
 Python 3.12.3; numpy 2.4.4; scipy 1.17.1; numba 0.67.0; pyflwdir 0.5.12; rasterio 1.5.1;

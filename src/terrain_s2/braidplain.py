@@ -4,21 +4,31 @@ The LiDAR's braidplain (``centrelines``: the active bed between barriers on cros
 too narrow in places (the Waitaha's east bank: bare gravel 130 m beyond its edge, and tributaries that reached the
 plain there jumped up to 500 m to the centreline). The plain is clear in the imagery: bare gravel and water, with
 patches of low vegetation (lupins) encroaching. Here, on a grid of ``bp_res_m`` over the braided centrelines (within
-``bp_max_dist_m``; ``centrelines`` uses only the part beside them, ``braided_reach``):
+``bp_max_dist_m``) and along the rivers near them (the candidate lines within ``bp_reach_extend_m``, buffered
+``bp_reach_m``: tributaries' own gravel beds and the reach to the mouth; ``centrelines`` uses only the part beside the
+braided centrelines, ``braided_reach``):
 
 1. **The bed**: stations every ``bp_station_m`` along the braided centrelines, at each the ``bp_bed_pct`` percentile of
-   the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``); every cell's height above the bed
-   (``hab``) is its DEM height above the bed interpolated from the stations (a local plane, Gaussian weights of sigma ``bp_bed_sigma_m``,
-   on a grid of ``bp_bed_grid_m``, then bilinear; the nearest station alone gave wedges of 1 m steps across the plain).
+   the DEM within ``bp_bed_radius_m``, smoothed (median within ``bp_bed_smooth_m``), and along every other line
+   (thalweg) where it runs over gravel (step 2's bare ground or water over at least ``bp_bed_line_gravel`` of the cells
+   within ``bp_bed_radius_m``, with the bed's colour from the braided centrelines' first bed), from within
+   ``bp_bed_line_radius_m`` (Matt's Waitaha checks, 14 Dec: between braided reaches, in the gorge and on tributaries'
+   gravel fans the braided centrelines were up to 1.5 km away, and the bed was metres wrong); every cell's height
+   above the bed (``hab``) is its DEM height above the bed interpolated from the stations (a local plane, Gaussian
+   weights of sigma ``bp_bed_sigma_m``, on a grid of ``bp_bed_grid_m``, blended where the stations are few into a broad
+   plane of sigma ``bp_bed_far_sigma_m``, then bilinear; the nearest station alone gave wedges of 1 m steps across the
+   plain, and switching to it 3 sigma from the stations gave straight steps of metres across the bed).
 2. **Bare ground and water**: imagery not green (excess green 2G - R - B less than ``bp_bare_exg`` above the bare
    bed nearby: ``bed_greenness``, as the bed's height, since the surveys differ: the bed is 0-4 in the Waitaha's
-   imagery, 11-13 in the Ashley's; NDVI below ``bp_ndvi`` where the survey has NIR) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
+   imagery, 11-13 in the Ashley's; NDVI below ``bp_ndvi`` where the survey has NIR), not brown (red - blue over
+   ``bp_local_m`` less than ``bp_bare_brown`` above the bed's dry cells: ``bed_brownness``; dry and ploughed paddocks
+   at the Waitaha's bed level, as grey-green as the bed, are 15-25 above it; the Otaki's bed is brown) and no canopy (DSM - DEM below ``bp_bare_canopy_m``, there and as the median over
    ``bp_local_m``: the gaps in a forest canopy are not gravel, and bluish forest in the Waitaha's imagery is no greener
    than gravel), or water (blue at least green, no canopy, within ``bp_water_hab_m`` of the bed: the Waitaha's grey-blue
    channels are as green as the limit), no higher than ``bp_hab_m`` above the bed, off the roads (buffered ``bp_road_m``). Opened by ``bp_open_m`` (a track or a thin strip
    does not join a patch: on the Waitaha a gravel track joined a rush clearing in the forest), its pieces that touch a
-   braided centreline or the LiDAR's braidplain, with their edges and narrow channels back, are the core (a gravel pit
-   or a bare paddock away from the river is not).
+   braided centreline, the LiDAR's braidplain or a river line on gravel, with their edges and narrow channels back, are
+   the core (a gravel pit or a bare paddock away from the river is not).
 3. **Low vegetation** (lupins, Matt): ground the core closes over within ``bp_grow_m`` (bars and gaps between its
    channels; not a fringe beyond a straight edge, which would take in the pasture along every bank) that is scrub, not
    pasture or bush (over ``bp_local_m``: median canopy below ``bp_veg_canopy_m``, median excess green less than
@@ -319,7 +329,8 @@ def braided_reach(plain, centres, P):
 def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print, lines=(), reach_lines=()):
     """(polygon or None, record): the braidplain around the braided centrelines ``centres`` (see the module
     docstring); ``lidar_plain`` the LiDAR's (a polygon or None); the tiles' ``imagery.tif``, ``dem.tif`` and
-    ``dsm.tif`` in ``bundles``; ``roads`` a GeoDataFrame (or None)."""
+    ``dsm.tif`` in ``bundles``; ``roads`` a GeoDataFrame (or None); ``lines`` the thalwegs of every line (the bed where
+    they run over gravel), ``reach_lines`` the rivers that may be braided (the plain is mapped along them too)."""
     from affine import Affine
     from rasterio.features import rasterize, shapes
     from shapely.geometry import shape as to_shape
