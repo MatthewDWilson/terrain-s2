@@ -42,7 +42,7 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0,
                 bp_bed_exg_pct=25.0, bp_bed_exg_max=20.0, bp_bed_exg_min_cells=50, bp_bed_far_sigma_m=500.0,
                 bp_bed_far_grid_m=100.0, bp_bed_blend_w=1.0, bp_bed_line_gravel=0.5, bp_reach_m=300.0,
-                bp_reach_extend_m=3000.0, bp_bed_line_radius_m=5.0, bp_bare_brown=15.0)
+                bp_reach_extend_m=5000.0, bp_bed_line_radius_m=5.0, bp_bare_brown=15.0)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -183,22 +183,24 @@ def bed_heights(z, T, centres, P, lines=(), gravel=None):
     from scipy.spatial import cKDTree
     rc = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
     rl = max(1, int(round(P["bp_bed_line_radius_m"] / T.a)))
-    st = [s + (rc,) for s in _stations(centres, T, z.shape, P)]
+    st = [s + (rc, True) for s in _stations(centres, T, z.shape, P)]
     if len(lines) and gravel is not None:          # a thalweg is the bed (40 m on a steep fan was 2-3 m too low)
         share = gravel_share(gravel, T, P)
-        st += [s + (rl,) for s in _stations(lines, T, z.shape, P) if share[s[2], s[3]] >= P["bp_bed_line_gravel"]]
-    xy, sb = [], []
-    for x, y, r, c, rr in st:
+        st += [s + (rl, False) for s in _stations(lines, T, z.shape, P) if share[s[2], s[3]] >= P["bp_bed_line_gravel"]]
+    xy, sb, cen = [], [], []
+    for x, y, r, c, rr, on_centre in st:
         w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
         v = w[np.isfinite(w)]
         if v.size:
             xy.append((x, y))
             sb.append(float(np.percentile(v, P["bp_bed_pct"])))
+            cen.append(on_centre)
     if not xy:
         return np.full(z.shape, np.nan, np.float32)
-    xy, sb = np.asarray(xy), np.asarray(sb)
-    tr = cKDTree(xy)
-    bed = np.array([np.median(sb[tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy])
+    xy, bed, cen = np.asarray(xy), np.asarray(sb), np.asarray(cen)
+    if cen.any():                      # the centrelines' stations smoothed (a median along a steep thalweg is low at its end)
+        tr = cKDTree(xy[cen])
+        bed[cen] = [np.median(bed[cen][tr.query_ball_point(p, P["bp_bed_smooth_m"])]) for p in xy[cen]]
     return z - _field(xy, bed, T, z.shape, P)
 
 
