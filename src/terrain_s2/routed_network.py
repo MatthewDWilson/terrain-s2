@@ -1650,7 +1650,7 @@ def run_catchment(catchment_dir, runs, bundles, tiles=None, params=None, trace_p
         N_thal = N[["reach_id", "class_v2", "geometry"]].copy()
         from .braidplain import braidplain as _bp
         rd_ = roads if hasattr(roads, "geometry") else None
-        plain_fn = (lambda cs, lp: _bp(cs, lp, tiles, bundles, P, roads=rd_, log=log)) if P.get("braidplain", True) \
+        plain_fn = (lambda cs, lp, **kw: _bp(cs, lp, tiles, bundles, P, roads=rd_, log=log, **kw)) if P.get("braidplain", True) \
             else None
         geoms, cl_att, cl_ext, cl_rep = CLN.centrelines(list(N.geometry), N.class_v2.to_numpy(),
                                                        N.width_m.to_numpy(float), N.upa_m2.to_numpy(float), sampler, P,

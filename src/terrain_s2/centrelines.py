@@ -388,8 +388,8 @@ def _braided_chain(lines, chain, sample, P):
 
 def centrelines(geoms, cls, widths, upa, sample, P, plain_fn=None):
     """(lines, attributes, extents, report): see the module docstring. ``sample(xy) -> z`` gives the 1 m DEM;
-    ``plain_fn(braided centrelines, the LiDAR's braidplain) -> (polygon or None, record)`` maps the braidplain from the
-    imagery (``braidplain.braidplain``): with it, lines reaching the plain get braid connections (``_connections``;
+    ``plain_fn(braided centrelines, the LiDAR's braidplain, lines=thalwegs, reach_lines=candidates) -> (polygon or None,
+    record)`` maps the braidplain from the imagery (``braidplain.braidplain``): with it, lines reaching the plain get braid connections (``_connections``;
     ``rep["_connections"]``, ``rep["_braidplain"]``), else braids are kept as routes (``_braid_routes``)."""
     from shapely.geometry import LineString, Polygon
     from .channel_product import _lines
@@ -449,7 +449,9 @@ def centrelines(geoms, cls, widths, upa, sample, P, plain_fn=None):
     # the braidplain from the imagery (``plain_fn``: ``braidplain.braidplain``), where it is mapped
     bp = None
     if plain_fn is not None and (moved & att["braided"]).any():
-        bp, bp_rec = plain_fn([new[i] for i in np.flatnonzero(moved & att["braided"])], plain)
+        bp, bp_rec = plain_fn([new[i] for i in np.flatnonzero(moved & att["braided"])], plain,
+                              lines=[lines[i] for i in np.flatnonzero(ok)],           # the bed: thalwegs on gravel
+                              reach_lines=[lines[i] for i in np.flatnonzero(cand)])
         rep["braidplain"] = bp_rec
         if bp is not None and bp_rec.get("source") == "imagery":
             from .braidplain import braided_reach

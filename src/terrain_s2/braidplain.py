@@ -40,7 +40,9 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_bare_canopy_m=1.0, bp_veg_canopy_m=2.5, bp_grow_m=15.0, bp_hole_m2=20000.0, bp_road_m=6.0,
                 bp_min_area_m2=1000.0, bp_simplify_m=1.0, bp_local_m=10.0, bp_veg_exg=17.0, bp_veg_ndvi=0.5,
                 bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0,
-                bp_bed_exg_pct=25.0, bp_bed_exg_max=20.0, bp_bed_exg_min_cells=50)
+                bp_bed_exg_pct=25.0, bp_bed_exg_max=20.0, bp_bed_exg_min_cells=50, bp_bed_far_sigma_m=500.0,
+                bp_bed_far_grid_m=100.0, bp_bed_blend_w=1.0, bp_bed_line_gravel=0.5, bp_reach_m=300.0,
+                bp_reach_extend_m=3000.0)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -93,54 +95,98 @@ def _stations(centres, T, shape, P):
     return out
 
 
-def _field(xy, val, T, shape, P):
-    """Station values ``val`` at ``xy`` onto the grid: on a coarse grid of ``bp_bed_grid_m`` a local plane through the
-    stations (Gaussian weights, sigma ``bp_bed_sigma_m``; the nearest station beyond 3 sigma, up to ``bp_max_dist_m``),
-    then bilinear onto the cells. The nearest station alone gave wedges of 1 m steps across the plain; a weighted mean
-    is biased at the ends of a reach on a slope."""
-    from scipy.ndimage import map_coordinates
+def _fit(nodes, xy, val, sig, reach, ridge_m, plane=True):
+    """At each node the value at it of a plane through the stations (``xy``, ``val``) within ``reach`` (Gaussian
+    weights, sigma ``sig``; a ridge of ``ridge_m`` on the slopes; ``plane=False``: the weighted mean), and the sum of
+    the weights (0 where none is within reach)."""
     from scipy.spatial import cKDTree
-    H, W = shape
-    res = T.a
-    tr = cKDTree(xy)
-    g, sig = P["bp_bed_grid_m"], P["bp_bed_sigma_m"]
-    gx = np.arange(T.c, T.c + W * res + g, g)
-    gy = np.arange(T.f, T.f - H * res - g, -g)
-    GX, GY = np.meshgrid(gx, gy)
-    nodes = np.c_[GX.ravel(), GY.ravel()]
-    M = cKDTree(nodes).sparse_distance_matrix(tr, 3.0 * sig, output_type="coo_matrix")
+    M = cKDTree(nodes).sparse_distance_matrix(cKDTree(xy), reach, output_type="coo_matrix")
     w = np.exp(-0.5 * (M.data / sig) ** 2)
     dx, dy, bb = xy[M.col, 0] - nodes[M.row, 0], xy[M.col, 1] - nodes[M.row, 1], val[M.col]
     S = lambda v: np.bincount(M.row, w * v, minlength=len(nodes))       # noqa: E731
     sw = S(1.0)
-    ridge = sw * P["bp_bed_ridge_m"] ** 2               # a lone straight centreline says nothing across it
+    ok = sw > 1e-12
+    fit = np.full(len(nodes), np.nan)
+    if not ok.any():
+        return fit, sw
+    if not plane:
+        fit[ok] = S(bb)[ok] / sw[ok]
+        return fit, sw
+    ridge = sw * ridge_m ** 2                           # a lone straight centreline says nothing across it
     A = np.stack([np.stack([sw, S(dx), S(dy)], -1),
                   np.stack([S(dx), S(dx * dx) + ridge, S(dx * dy)], -1),
                   np.stack([S(dy), S(dx * dy), S(dy * dy) + ridge], -1)], -2)
     rhs = np.stack([S(bb), S(dx * bb), S(dy * bb)], -1)
-    ok = sw > 1e-6
-    fit = np.full(len(nodes), np.nan)
-    if ok.any():
-        fit[ok] = np.linalg.solve(A[ok], rhs[ok][..., None])[:, 0, 0]
-    dn, kn = tr.query(nodes, distance_upper_bound=P["bp_max_dist_m"] + g)
-    near = np.where(np.isfinite(dn), val[np.minimum(kn, len(val) - 1)], np.nan)
-    gb = np.where(ok, fit, near).reshape(GX.shape)
+    fit[ok] = np.linalg.solve(A[ok], rhs[ok][..., None])[:, 0, 0]
+    return fit, sw
+
+
+def _bilinear(gb, g, res, H, W, off=0.5):
+    """The grid ``gb`` (spacing ``g``, its first node at the top left corner) bilinear onto cells of ``res`` (``off``
+    0.5: their centres; 0: their corners)."""
+    from scipy.ndimage import map_coordinates
     out = np.full((H, W), np.nan, np.float32)
-    cols = (np.arange(W) + 0.5) * res / g
+    cols = (np.arange(W) + off) * res / g
     for r0 in range(0, H, 512):
-        rows = (np.arange(r0, min(r0 + 512, H)) + 0.5) * res / g
+        rows = (np.arange(r0, min(r0 + 512, H)) + off) * res / g
         R, Cc = np.meshgrid(rows, cols, indexing="ij")
         out[r0:r0 + 512] = map_coordinates(gb, [R, Cc], order=1, mode="nearest")
     return out
 
 
-def bed_heights(z, T, centres, P):
-    """The height of each cell above the bed of the braided centrelines (step 1 of the module docstring), NaN where
-    no station is near enough (more than ``bp_max_dist_m``)."""
+def _field(xy, val, T, shape, P, plane=True):
+    """Station values ``val`` at ``xy`` onto the grid: on a grid of ``bp_bed_grid_m`` a local plane through the
+    stations (Gaussian weights, sigma ``bp_bed_sigma_m``), blended where the stations are few into a broad one (sigma
+    ``bp_bed_far_sigma_m`` on a grid of ``bp_bed_far_grid_m``; the nearest station beyond its reach, up to
+    ``bp_max_dist_m``), then bilinear onto the cells. The nearest station alone gave wedges of 1 m steps across the
+    plain; a weighted mean is biased at the ends of a reach on a slope; switching to the nearest station 3 sigma from
+    the stations gave straight steps of metres across the bed (Waitaha, between braided reaches). ``plane=False``:
+    weighted means (a quantity without a trend, such as the bed's colour)."""
+    from scipy.spatial import cKDTree
+    H, W = shape
+    res = T.a
+    xy, val = np.asarray(xy, float), np.asarray(val, float)
+
+    def nodes_of(g):
+        gx = np.arange(T.c, T.c + W * res + g, g)
+        gy = np.arange(T.f, T.f - H * res - g, -g)
+        GX, GY = np.meshgrid(gx, gy)
+        return np.c_[GX.ravel(), GY.ravel()], GX.shape
+    gc, sc = P["bp_bed_far_grid_m"], P["bp_bed_far_sigma_m"]
+    nc, shc = nodes_of(gc)
+    far, swc = _fit(nc, xy, val, sc, 3.0 * sc, P["bp_bed_ridge_m"], plane)
+    dn, kn = cKDTree(xy).query(nc, distance_upper_bound=P["bp_max_dist_m"] + gc)
+    near = np.where(np.isfinite(dn), val[np.minimum(kn, len(val) - 1)], np.nan)
+    far = np.where(swc > 1e-12, far, near).reshape(shc)
+    g, sig = P["bp_bed_grid_m"], P["bp_bed_sigma_m"]
+    nf, shf = nodes_of(g)
+    fine, sw = _fit(nf, xy, val, sig, 4.0 * sig, P["bp_bed_ridge_m"], plane)
+    farf = _bilinear(far, gc, g, *shf, off=0.0).ravel()        # the broad plane at the fine nodes
+    a = sw / (sw + P["bp_bed_blend_w"])                 # the local plane where stations are near
+    gb = np.where(np.isfinite(fine), a * np.nan_to_num(fine) + (1.0 - a) * farf, farf).reshape(shf)
+    return _bilinear(gb, g, res, H, W)
+
+
+def gravel_share(gravel, T, P):
+    """The share of the cells within ``bp_bed_radius_m`` (a square) that are ``gravel``."""
+    from scipy.ndimage import uniform_filter
+    rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
+    return uniform_filter(gravel.astype(np.float32), size=2 * rr + 1, mode="constant")
+
+
+def bed_heights(z, T, centres, P, lines=(), gravel=None):
+    """The height of each cell above the bed (step 1 of the module docstring): stations on the braided centrelines
+    ``centres``, and on the other ``lines`` (thalwegs) where at least ``bp_bed_line_gravel`` of the cells within
+    ``bp_bed_radius_m`` are ``gravel`` (bare or water: between braided reaches, in a gorge and on a tributary's own
+    gravel fan, where no braided centreline is near); NaN where no station is near enough (``bp_max_dist_m``)."""
     from scipy.spatial import cKDTree
     rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
+    st = _stations(centres, T, z.shape, P)
+    if len(lines) and gravel is not None:
+        share = gravel_share(gravel, T, P)
+        st += [s for s in _stations(lines, T, z.shape, P) if share[s[2], s[3]] >= P["bp_bed_line_gravel"]]
     xy, sb = [], []
-    for x, y, r, c in _stations(centres, T, z.shape, P):
+    for x, y, r, c in st:
         w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
         v = w[np.isfinite(w)]
         if v.size:
@@ -170,7 +216,7 @@ def bed_greenness(exg, ok, T, centres, P):
             sv.append(float(np.percentile(v, P["bp_bed_exg_pct"])))
     if not xy:
         return np.zeros(exg.shape, np.float32)
-    f = _field(np.asarray(xy), np.asarray(sv), T, exg.shape, P)
+    f = _field(np.asarray(xy), np.asarray(sv), T, exg.shape, P, plane=False)  # a plane ran off to 10 over pasture
     return np.minimum(np.nan_to_num(f, nan=0.0), P["bp_bed_exg_max"]).astype(np.float32)
 
 def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P, exg_bed=None):
@@ -238,7 +284,7 @@ def braided_reach(plain, centres, P):
     return plain.intersection(m.buffer(P["bp_max_dist_m"], cap_style="flat"))
 
 
-def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
+def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print, lines=(), reach_lines=()):
     """(polygon or None, record): the braidplain around the braided centrelines ``centres`` (see the module
     docstring); ``lidar_plain`` the LiDAR's (a polygon or None); the tiles' ``imagery.tif``, ``dem.tif`` and
     ``dsm.tif`` in ``bundles``; ``roads`` a GeoDataFrame (or None)."""
@@ -252,7 +298,12 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
     if not P["braidplain"] or not centres:
         return lidar_plain, dict(rec, source="lidar" if lidar_plain is not None else "none")
     res = P["bp_res_m"]
-    whole = unary_union(centres).buffer(P["bp_max_dist_m"])
+    cu = unary_union(centres)
+    whole = cu.buffer(P["bp_max_dist_m"])
+    rls = [g for g in reach_lines if g is not None and not g.is_empty]
+    if rls:                            # and along the rivers near them (tributaries' gravel, the reach to the mouth)
+        ext = unary_union(rls).buffer(P["bp_reach_m"]).intersection(cu.buffer(P["bp_reach_extend_m"]))
+        whole = unary_union([whole] + [p for p in getattr(ext, "geoms", [ext]) if p.intersects(whole)])
     B = [Path(bundles) / t for t in tiles]
     polys, cell = [], res * res / 1e4
     tot = dict(core_ha=0.0, low_vegetation_ha=0.0, cells=0, no_imagery=0, bed_exg=[])
@@ -276,12 +327,24 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print):
             z = read_onto([b / "dem.tif" for b in B], T, (H, W))[0]
             dsm = read_onto([b / "dsm.tif" for b in B], T, (H, W))[0]
             nir = img[3] if np.isfinite(img[3]).any() else None
-            hab = bed_heights(z, T, cs, P)
-            hab[~win] = np.nan
-            with np.errstate(invalid="ignore"):
-                flat = (hab <= P["bp_water_hab_m"]) & (np.nan_to_num(dsm - z, nan=0.0) < P["bp_bare_canopy_m"])
-                eb = bed_greenness(2.0 * img[1] - img[0] - img[2], flat, T, cs, P)
+            exg = 2.0 * img[1] - img[0] - img[2]
+            canopy = np.nan_to_num(dsm - z, nan=0.0)
             seeds = lp | (rasterize([(g, 1) for g in cs], out_shape=(H, W), transform=T, all_touched=True) > 0)
+            hab = bed_heights(z, T, cs, P)
+            with np.errstate(invalid="ignore"):
+                for it in range(2):           # the bed's colour from the braided reach, then the bed of every line on gravel
+                    flat = (hab <= P["bp_water_hab_m"]) & (canopy < P["bp_bare_canopy_m"])
+                    eb = bed_greenness(exg, flat, T, cs, P)
+                    ls = [g for g in lines if g.intersects(area)]
+                    if it or not ls:
+                        break
+                    gravel = ((exg - eb < P["bp_bare_exg"]) | (img[2] - img[1] >= 0)) & (canopy < P["bp_bare_canopy_m"])
+                    hab = bed_heights(z, T, cs, P, ls, gravel)
+                    rl = [g for g in reach_lines if g.intersects(area)]
+                    if rl:                    # a river on its own gravel (a tributary's fan, below the braided reach)
+                        on = rasterize([(g, 1) for g in rl], out_shape=(H, W), transform=T, all_touched=True) > 0
+                        seeds |= on & (gravel_share(gravel, T, P) >= P["bp_bed_line_gravel"])
+            hab[~win] = np.nan
             road = np.zeros((H, W), bool)
             if roads is not None and len(roads):
                 rr = roads[roads.intersects(area)]
