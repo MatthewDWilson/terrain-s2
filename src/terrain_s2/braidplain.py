@@ -228,10 +228,13 @@ def bed_greenness(exg, ok, T, centres, P):
 
 
 def bed_brownness(rgb, ok, T, centres, P):
-    """The brownness (red - blue) of the bare bed near each cell (``bed_colour``: the median). The bed is grey in the
-    Waitaha's imagery (median -1), brown in the Otaki's (15); dry and ploughed paddocks at the Waitaha's bed level are
-    15-25 (as grey-green as the bed in excess green)."""
-    return bed_colour(rgb[0] - rgb[2], ok, T, centres, P, 50.0)
+    """The brownness (red - blue) of the bare bed near each cell (``bed_colour``: the median over the cells ``ok`` that
+    are not water: blue less than green; with the channels -14 beside the Waitaha's bare gravel at -1). The bed is grey
+    in the Waitaha's imagery, brown in the Otaki's (15); dry and ploughed paddocks at the Waitaha's bed level are 15-25
+    (as grey-green as the bed in excess green)."""
+    with np.errstate(invalid="ignore"):
+        dry = ok & (rgb[2] < rgb[1])
+    return bed_colour(rgb[0] - rgb[2], dry, T, centres, P, 50.0)
 
 
 def is_gravel(rgb, canopy, exg_bed, rb_bed, P):
