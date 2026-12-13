@@ -42,7 +42,7 @@ DEFAULTS = dict(braidplain=True, bp_res_m=2.0, bp_max_dist_m=1500.0, bp_station_
                 bp_hole_veg_share=0.5, bp_bed_grid_m=20.0, bp_bed_sigma_m=100.0, bp_bed_ridge_m=10.0, bp_open_m=10.0, bp_water_hab_m=1.0,
                 bp_bed_exg_pct=25.0, bp_bed_exg_max=20.0, bp_bed_exg_min_cells=50, bp_bed_far_sigma_m=500.0,
                 bp_bed_far_grid_m=100.0, bp_bed_blend_w=1.0, bp_bed_line_gravel=0.5, bp_reach_m=300.0,
-                bp_reach_extend_m=3000.0)
+                bp_reach_extend_m=3000.0, bp_bed_line_radius_m=5.0, bp_bare_brown=15.0)
 
 
 def read_onto(files, T, shape, bands=1):
@@ -176,17 +176,19 @@ def gravel_share(gravel, T, P):
 
 def bed_heights(z, T, centres, P, lines=(), gravel=None):
     """The height of each cell above the bed (step 1 of the module docstring): stations on the braided centrelines
-    ``centres``, and on the other ``lines`` (thalwegs) where at least ``bp_bed_line_gravel`` of the cells within
-    ``bp_bed_radius_m`` are ``gravel`` (bare or water: between braided reaches, in a gorge and on a tributary's own
-    gravel fan, where no braided centreline is near); NaN where no station is near enough (``bp_max_dist_m``)."""
+    ``centres`` (the ``bp_bed_pct`` percentile within ``bp_bed_radius_m``), and on the other ``lines`` (thalwegs: within
+    ``bp_bed_line_radius_m``) where at least ``bp_bed_line_gravel`` of the cells within ``bp_bed_radius_m`` are
+    ``gravel`` (bare or water: between braided reaches, in a gorge and on a tributary's own gravel fan, where no braided
+    centreline is near); NaN where no station is near enough (``bp_max_dist_m``)."""
     from scipy.spatial import cKDTree
-    rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
-    st = _stations(centres, T, z.shape, P)
-    if len(lines) and gravel is not None:
+    rc = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
+    rl = max(1, int(round(P["bp_bed_line_radius_m"] / T.a)))
+    st = [s + (rc,) for s in _stations(centres, T, z.shape, P)]
+    if len(lines) and gravel is not None:          # a thalweg is the bed (40 m on a steep fan was 2-3 m too low)
         share = gravel_share(gravel, T, P)
-        st += [s for s in _stations(lines, T, z.shape, P) if share[s[2], s[3]] >= P["bp_bed_line_gravel"]]
+        st += [s + (rl,) for s in _stations(lines, T, z.shape, P) if share[s[2], s[3]] >= P["bp_bed_line_gravel"]]
     xy, sb = [], []
-    for x, y, r, c in st:
+    for x, y, r, c, rr in st:
         w = z[max(r - rr, 0):r + rr + 1, max(c - rr, 0):c + rr + 1]
         v = w[np.isfinite(w)]
         if v.size:
@@ -200,30 +202,52 @@ def bed_heights(z, T, centres, P, lines=(), gravel=None):
     return z - _field(xy, bed, T, z.shape, P)
 
 
-def bed_greenness(exg, ok, T, centres, P):
-    """The excess green of the bare bed near each cell: at each station the ``bp_bed_exg_pct`` percentile of ``exg`` over
-    the cells ``ok`` (low, no canopy) within ``bp_bed_radius_m``, interpolated as the bed (``_field``), at most
-    ``bp_bed_exg_max`` (a "braided" reach through pasture does not make pasture bare); 0 where no station has any.
-    The surveys differ: the bare bed is 0-4 in the Waitaha's imagery, 4-13 in the Otaki's, 11-13 in the Ashley's
-    (Canterbury 2022) and the banks 10-50."""
+def bed_colour(v, ok, T, centres, P, pct, cap=np.inf):
+    """The colour index ``v`` of the bare bed near each cell: at each station the ``pct`` percentile of ``v`` over the
+    cells ``ok`` (low, no canopy) within ``bp_bed_radius_m`` (at least ``bp_bed_exg_min_cells``), as weighted means
+    (``_field``; a plane ran off to 10 over pasture), at most ``cap``; 0 where no station has any."""
     rr = max(1, int(round(P["bp_bed_radius_m"] / T.a)))
     xy, sv = [], []
-    for x, y, r, c in _stations(centres, T, exg.shape, P):
+    for x, y, r, c in _stations(centres, T, v.shape, P):
         sl = (slice(max(r - rr, 0), r + rr + 1), slice(max(c - rr, 0), c + rr + 1))
-        v = exg[sl][ok[sl] & np.isfinite(exg[sl])]
-        if v.size >= P["bp_bed_exg_min_cells"]:
+        q = v[sl][ok[sl] & np.isfinite(v[sl])]
+        if q.size >= P["bp_bed_exg_min_cells"]:
             xy.append((x, y))
-            sv.append(float(np.percentile(v, P["bp_bed_exg_pct"])))
+            sv.append(float(np.percentile(q, pct)))
     if not xy:
-        return np.zeros(exg.shape, np.float32)
-    f = _field(np.asarray(xy), np.asarray(sv), T, exg.shape, P, plane=False)  # a plane ran off to 10 over pasture
-    return np.minimum(np.nan_to_num(f, nan=0.0), P["bp_bed_exg_max"]).astype(np.float32)
+        return np.zeros(v.shape, np.float32)
+    f = _field(np.asarray(xy), np.asarray(sv), T, v.shape, P, plane=False)
+    return np.minimum(np.nan_to_num(f, nan=0.0), cap).astype(np.float32)
 
-def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P, exg_bed=None):
+
+def bed_greenness(exg, ok, T, centres, P):
+    """The excess green of the bare bed near each cell (``bed_colour``: the ``bp_bed_exg_pct`` percentile), at most
+    ``bp_bed_exg_max`` (a "braided" reach through pasture does not make pasture bare). The surveys differ: the bare bed
+    is 0-4 in the Waitaha's imagery, 4-13 in the Otaki's, 11-13 in the Ashley's (Canterbury 2022) and the banks 10-50."""
+    return bed_colour(exg, ok, T, centres, P, P["bp_bed_exg_pct"], P["bp_bed_exg_max"])
+
+
+def bed_brownness(rgb, ok, T, centres, P):
+    """The brownness (red - blue) of the bare bed near each cell (``bed_colour``: the median). The bed is grey in the
+    Waitaha's imagery (median -1), brown in the Otaki's (15); dry and ploughed paddocks at the Waitaha's bed level are
+    15-25 (as grey-green as the bed in excess green)."""
+    return bed_colour(rgb[0] - rgb[2], ok, T, centres, P, 50.0)
+
+
+def is_gravel(rgb, canopy, exg_bed, rb_bed, P):
+    """Bare (excess green less than ``bp_bare_exg`` above the bed's, red - blue less than ``bp_bare_brown`` above it)
+    or water (blue at least green), with no canopy."""
+    with np.errstate(invalid="ignore"):
+        bare = (2.0 * rgb[1] - rgb[0] - rgb[2] - exg_bed < P["bp_bare_exg"]) & (rgb[0] - rgb[2] - rb_bed < P["bp_bare_brown"])
+        return (bare | (rgb[2] - rgb[1] >= 0)) & (canopy < P["bp_bare_canopy_m"])
+
+
+def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P, exg_bed=None, rb_bed=None):
     """The braidplain on the grid (steps 2-3 of the module docstring): ``rgb`` (3, H, W) 0-255 (NaN no imagery),
     ``nir`` (H, W) or None, ``seeds`` the cells of the braided centrelines and the LiDAR's braidplain, ``road`` the
     roads, ``exg_bed`` the excess green of the bare bed nearby (``bed_greenness``; 0 if None): the limits on excess
-    green are above it. Returns (plain, core) boolean grids."""
+    green are above it; ``rb_bed`` its brownness (``bed_brownness``; None: not used). Returns (plain, core) boolean
+    grids."""
     from scipy import ndimage as ndi
     res = P["res"]
     nb = max(1, int(round(P["bp_local_m"] / res))) | 1                 # the neighbourhood (odd, cells)
@@ -233,6 +257,9 @@ def plain_mask(rgb, nir, z, dsm, hab, seeds, road, P, exg_bed=None):
         exg_l = ndi.median_filter(exg, size=nb)                       # gaps in a forest canopy are not gravel
         can_l = ndi.median_filter(canopy, size=nb)
         bare = (exg < P["bp_bare_exg"]) & (canopy < P["bp_bare_canopy_m"]) & (can_l < P["bp_bare_canopy_m"])
+        if rb_bed is not None:                         # not a dry or ploughed paddock (brown, over the neighbourhood)
+            rb_l = ndi.median_filter(np.nan_to_num(rgb[0] - rgb[2], nan=255.0), size=nb)
+            bare &= rb_l - rb_bed < P["bp_bare_brown"]
         if nir is not None:
             ndvi = (nir - rgb[0]) / (nir + rgb[0])
             bare &= ~(ndvi >= P["bp_ndvi"])
@@ -335,10 +362,11 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print, l
                 for it in range(2):           # the bed's colour from the braided reach, then the bed of every line on gravel
                     flat = (hab <= P["bp_water_hab_m"]) & (canopy < P["bp_bare_canopy_m"])
                     eb = bed_greenness(exg, flat, T, cs, P)
+                    rbb = bed_brownness(img, flat, T, cs, P)
                     ls = [g for g in lines if g.intersects(area)]
                     if it or not ls:
                         break
-                    gravel = ((exg - eb < P["bp_bare_exg"]) | (img[2] - img[1] >= 0)) & (canopy < P["bp_bare_canopy_m"])
+                    gravel = is_gravel(img, canopy, eb, rbb, P)
                     hab = bed_heights(z, T, cs, P, ls, gravel)
                     rl = [g for g in reach_lines if g.intersects(area)]
                     if rl:                    # a river on its own gravel (a tributary's fan, below the braided reach)
@@ -351,7 +379,8 @@ def braidplain(centres, lidar_plain, tiles, bundles, P, roads=None, log=print, l
                 if len(rr):
                     road = rasterize([(g.buffer(P["bp_road_m"]), 1) for g in rr.geometry], out_shape=(H, W),
                                      transform=T) > 0
-            plain, core = plain_mask(img[:3], nir, z, dsm, hab, seeds, road, dict(P, res=res), exg_bed=eb)
+            plain, core = plain_mask(img[:3], nir, z, dsm, hab, seeds, road, dict(P, res=res), exg_bed=eb,
+                                     rb_bed=rbb)
             tot["bed_exg"] += [float(np.median(eb[win]))] if win.any() else []
             tot["core_ha"] += float(core.sum()) * cell
             tot["low_vegetation_ha"] += float((plain & ~core).sum()) * cell
